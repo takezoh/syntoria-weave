@@ -2,7 +2,7 @@
   "deployment": {
     "id": "appgdep_example03",
     "project_id": "appgprj_example01",
-    "title": "Ariadne · Work Verification",
+    "title": "Weave · Work Verification",
     "version_id": "appgprj_example01~appgver_example06",
     "type": "publish",
     "status": "pending",
