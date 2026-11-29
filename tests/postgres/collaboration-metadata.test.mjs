@@ -58,7 +58,7 @@ test('collaboration metadata is exact caller text: omission keeps it, empty clea
  assert.deepEqual(history.history.map(entry=>entry.record.metadata),['','replanned',metadata,metadata]);
  assert.deepEqual((await call('B','list_collaborations',{})).collaborations,[],'another user sees no records or metadata');
  await assert.rejects(call('B','get_collaboration',{id:collaborationId}),error=>error.code==='not_found');
- const exported=await exportData(f.admin);assert.equal(exported.version,10);
+ const exported=await exportData(f.admin);assert.equal(exported.version,11);
  assert.equal(JSON.parse(exported.tables['state.collaborations'][0].body).metadata,'');
 });
 

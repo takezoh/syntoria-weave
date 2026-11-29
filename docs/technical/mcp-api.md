@@ -89,7 +89,7 @@ The existing latest-100 operation retention is the feed retention boundary. A cu
 | project_move | id with parent_id (null detaches), or placement:before/after/inside/root plus anchor_id except root; direct and relative forms are exclusive |
 | tag_move | id; parent_id (null detaches) XOR relative placement before/after/inside/root with anchor_id except root; durable sibling order |
 | project_remove / tag_remove | id |
-| perspective_add | exactly one of name + filter or name + query, optional description and view:list|timeline; no caller-supplied ID |
+| perspective_add | exactly one of name + filter or name + query, optional description and view:list or timeline; no caller-supplied ID |
 | perspective_edit | id with metadata-only fields, view, v1 filter, or v2 query; definition replaces the full variant and v2 cannot be downgraded |
 | perspective_remove | id |
 | action_project | exactly one of id or ids:nonempty unique UUID array; project_id (required, null clears) |

@@ -33,11 +33,26 @@ export function TimelineItem(props: TimelineItemProps): HTMLElement {
 
   const meta = document.createElement('div');
   meta.className = 'timeline-meta';
-  const day = document.createElement('time');
-  day.className = 'timeline-date';
-  day.dateTime = item.date;
-  day.textContent = item.day;
-  meta.appendChild(day);
+  // An item whose saved date column is empty carries no date rather than another column's date.
+  if (item.date) {
+    const day = document.createElement('time');
+    day.className = 'timeline-date';
+    day.dateTime = item.date;
+    day.textContent = item.day;
+    meta.appendChild(day);
+  }
+  if (item.collaboration) {
+    const status = document.createElement('span');
+    status.className = 'badge timeline-collab icon-only ' + item.collaboration.tone;
+    status.dataset.collaboration = item.collaboration.kind;
+    status.innerHTML = iconSvg(item.collaboration.icon);
+    status.title = item.collaboration.label;
+    const spoken = document.createElement('span');
+    spoken.className = 'visually-hidden';
+    spoken.textContent = item.collaboration.label;
+    status.appendChild(spoken);
+    meta.appendChild(status);
+  }
   if (item.statusLabel) {
     const status = document.createElement('span');
     status.className = 'badge timeline-status';
