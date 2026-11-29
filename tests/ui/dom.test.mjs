@@ -2,6 +2,7 @@ import test from 'node:test';
 import {JSDOM} from 'jsdom';
 import assert from 'node:assert/strict';
 import {dateDefer} from '../../lib/domain/core.ts';
+import {createCollaboration} from '../../lib/domain/collaboration.ts';
 import {widgetHtml} from '../../lib/widget.ts';
 import {verificationWidgetHtml} from '../../lib/verification-widget.ts';
 const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
@@ -660,19 +661,24 @@ test('unchanged read feedback does not repeat live announcements on draft public
 
 const readingNotes='# Week 12\n\n- shipped **A**\n- see [docs](https://example.test/docs)\n\n<img src=x onerror=alert(1)>\n\n```const veryLong = "https://example.test/example-example-example-example-example-example-example-example-x"```';
 const timelinePerspective='00000000-0000-4000-8000-000000000201';
+const titlePerspective='00000000-0000-4000-8000-000000000205';
+const duePerspective='00000000-0000-4000-8000-000000000206';
+const secondDigest='00000000-0000-4000-8000-000000000202',droppedDigest='00000000-0000-4000-8000-000000000204';
 function timelineFixture(options={}){
  return createFixture(widgetHtml,{...options,prepareState(state,action){
   action.notes=readingNotes;action.is_deferred=false;
-  state.actions.push({...action,id:'00000000-0000-4000-8000-000000000202',title:'Second digest',notes:'Later **body**',created_at:'2026-10-02T00:00:00.000Z',status:'completed',is_deferred:false,tags:[{id:'00000000-0000-4000-8000-000000000203',name:'Digest',path:'Reading/Digest'}]});
-  state.actions.push({...action,id:'00000000-0000-4000-8000-000000000204',title:'Dropped digest',notes:'',status:'dropped',created_at:'2026-09-01T00:00:00.000Z',is_deferred:false,tags:[]});
-  state.list_scopes.completed=[action.id];state.list_scopes.cancelled=['00000000-0000-4000-8000-000000000204'];
+  state.actions.push({...action,id:secondDigest,title:'Second digest',notes:'Later **body**',created_at:'2026-10-02T00:00:00.000Z',status:'completed',is_deferred:false,tags:[{id:'00000000-0000-4000-8000-000000000203',name:'Digest',path:'Reading/Digest'}]});
+  state.actions.push({...action,id:droppedDigest,title:'Dropped digest',notes:'',status:'dropped',created_at:'2026-09-01T00:00:00.000Z',is_deferred:false,tags:[]});
+  state.list_scopes.completed=[action.id];state.list_scopes.cancelled=[droppedDigest];
   state.perspectives.push({id:timelinePerspective,name:'Reading',description:'Weekly reading',view:'timeline',definition_version:2,query:{where:{field:'status',op:'in',values:['active','on-hold','completed','dropped']},order_by:[{field:'created_at',direction:'desc'}]}});
+  state.perspectives.push({id:titlePerspective,name:'By title',view:'timeline',definition_version:2,query:{where:{field:'status',op:'in',values:['active','on-hold','completed','dropped']},order_by:[{field:'title',direction:'asc'}]}});
+  state.perspectives.push({id:duePerspective,name:'By deadline',view:'timeline',definition_version:2,query:{where:{field:'status',op:'in',values:['active','on-hold','completed','dropped']},order_by:[{field:'due_at',direction:'asc'}]}});
   options.prepareState?.(state,action);
  }});
 }
-async function openTimeline(f){
+async function openTimeline(f,perspective=timelinePerspective){
  const d=f.dom.window.document;d.getElementById('navigationToggle').click();
- d.querySelector('[data-focus-key="perspective:'+timelinePerspective+'"]').click();await settle();
+ d.querySelector('[data-focus-key="perspective:'+perspective+'"]').click();await settle();
  return [...d.querySelectorAll('#actions .timeline-item')];
 }
 test('a timeline perspective reads each matched Action in the saved order with its date, full Notes and Tags',async t=>{
@@ -753,11 +759,11 @@ test('Timeline refresh keeps unchanged items, its reading position and the saved
 test('a Timeline shows its date in the host timezone and re-renders the day when the host changes it',async t=>{
  const f=timelineFixture({initialize:{hostContext:{locale:'en-US',timeZone:'Pacific/Kiritimati'}}});t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document,w=f.dom.window;
  const items=await openTimeline(f);
- assert.equal(items[0].querySelector('time').textContent,'Fri, Oct 2');assert.equal(items[0].querySelector('time').getAttribute('datetime'),'2026-10-02T00:00:00.000Z');
+ assert.equal(items[0].querySelector('time').textContent,'Fri, Oct 2, 2026');assert.equal(items[0].querySelector('time').getAttribute('datetime'),'2026-10-02T00:00:00.000Z');
  w.dispatchEvent(new w.MessageEvent('message',{source:w,data:{jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{locale:'en-US',timeZone:'Pacific/Pago_Pago'}}}));
  await settle();
  const updated=[...d.querySelectorAll('#actions .timeline-item')];
- assert.equal(updated[0].querySelector('time').textContent,'Thu, Oct 1','the Timeline day follows the host timezone');
+ assert.equal(updated[0].querySelector('time').textContent,'Thu, Oct 1, 2026','the Timeline day follows the host timezone');
  assert.equal(updated[0].querySelector('time').getAttribute('datetime'),'2026-10-02T00:00:00.000Z');
 });
 test('a lost result while a Timeline is shown retains its exact request across refresh and retries it unchanged',async t=>{
@@ -783,4 +789,60 @@ test('a narrow Timeline keeps its reading items and returns from the opened deta
  items[1].querySelector('.timeline-open').click();await settle();assert.equal(d.querySelector('main').dataset.mobileScreen,'action');assert.equal(d.getElementById('editor').hidden,false);
  d.getElementById('backToList').click();f.flushFrames();await settle();assert.equal(d.querySelector('main').dataset.mobileScreen,'list');
  assert.equal(d.querySelectorAll('#actions .timeline-item').length,3);assert.equal(d.activeElement.dataset.focusKey,'select:'+f.action.id);
+});
+test('a Timeline renders the saved sort order even when it differs from the order of the displayed dates',async t=>{
+ const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
+ const items=await openTimeline(f,titlePerspective);
+ assert.deepEqual(items.map(node=>node.querySelector('.timeline-title').textContent),['Dropped digest','Second digest','保存済み'],'the saved title order is the reading order');
+ assert.deepEqual(items.map(node=>node.querySelector('time').getAttribute('datetime')),['2026-09-01T00:00:00.000Z','2026-10-02T00:00:00.000Z','2026-10-01T12:00:00.000Z'],'the displayed dates are not in ascending or descending date order, so re-sorting by date would change the order');
+ assert.equal(d.getElementById('scopeSummary'),null);
+});
+test('a Timeline dates items honestly and names the year, and an empty date column shows no date',async t=>{
+ const f=timelineFixture({prepareState:(state,action)=>{
+  action.due_at='2025-03-01T09:00:00.000Z';
+  state.actions.find(row=>row.id===secondDigest).due_at='2026-10-02T00:00:00.000Z';
+ }});t.after(()=>f.dom.window.close());await settle();
+ const items=await openTimeline(f,duePerspective);
+ assert.deepEqual(items.map(node=>node.dataset.actionId),[f.action.id,secondDigest,droppedDigest],'the empty Due date sorts last');
+ assert.equal(items[0].querySelector('time').textContent.includes('2025'),true);
+ assert.equal(items[1].querySelector('time').textContent.includes('2026'),true);
+ assert.notEqual(items[0].querySelector('time').textContent,items[1].querySelector('time').textContent,'items of different years are distinguishable by the visible date');
+ assert.equal(items[1].querySelector('time').textContent,'Fri, Oct 2, 2026');
+ assert.equal(items[2].querySelector('time'),null,'a match whose Due date is empty shows no date');
+ assert.equal(items[2].textContent.includes('2026'),false,'the creation time is never shown as the empty Due date');
+});
+test('a Timeline open button opens its item whether or not a text selection exists',async t=>{
+ const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document,w=f.dom.window;
+ const items=await openTimeline(f),selection=w.getSelection(),range=d.createRange();
+ range.selectNodeContents(items[1].querySelector('.timeline-notes h5'));selection.removeAllRanges();selection.addRange(range);
+ items[1].dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));await settle();
+ assert.equal(d.getElementById('editor').hidden,true,'a press on the body while this item holds the text selection is not the open gesture');
+ items[2].querySelector('.timeline-open').click();await settle();
+ assert.equal(d.getElementById('editor').hidden,false,'a selection in another item does not block opening');
+ assert.equal(d.getElementById('titleView').textContent,'Dropped digest');
+ selection.removeAllRanges();d.getElementById('closeEditor').click();await settle();assert.equal(d.getElementById('editor').hidden,true);
+ range.selectNodeContents(items[1].querySelector('.timeline-notes h5'));selection.removeAllRanges();selection.addRange(range);
+ items[1].querySelector('.timeline-open').click();await settle();
+ assert.equal(d.getElementById('editor').hidden,false,'the open control always opens, even with a selection inside the item');
+ assert.equal(d.getElementById('titleView').textContent,'保存済み');
+ selection.removeAllRanges();
+});
+test('a Timeline item shows the collaboration status its Action row shows and updates it',async t=>{
+ const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
+ const proposal={title:'Draft reply',instructions:'Original request',scope:'Draft only',outcome:'Draft and references',exclusions:'Do not send',source:'Conversation'};
+ const record=createCollaboration(f.state,'00000000-0000-4000-8000-000000000901',f.action.id,proposal,'2026-10-29T12:00:00.000Z');
+ f.state.collaboration_version=1;f.state.collaborations=[record];f.state.revision++;d.getElementById('refresh').click();await settle();
+ const rowBadge=d.querySelector('.action-row .badges .badge');
+ assert.equal(rowBadge.title,'Proposal to review','the Action row shows the collaboration status');
+ let items=await openTimeline(f);
+ const badge=items[1].querySelector('.timeline-collab');
+ assert.equal(badge.title,rowBadge.title);assert.equal(badge.dataset.collaboration,'proposal');assert.equal(badge.classList.contains('accent'),true);
+ assert.equal(badge.querySelector('.visually-hidden').textContent,'Proposal to review');
+ assert.equal(items[0].querySelector('.timeline-collab'),null,'an Action without collaboration records shows none');
+ f.state.collaborations=[{...record,decision:'accepted',progress:'running',stop_requested:true}];f.state.revision++;d.getElementById('refresh').click();await settle();
+ items=[...d.querySelectorAll('#actions .timeline-item')];
+ const alert=items[1].querySelector('.timeline-collab');
+ assert.equal(alert.dataset.collaboration,'alert');assert.equal(alert.title,'Stop requested — awaiting confirmation');assert.equal(alert.classList.contains('attention'),true);
+ f.state.collaborations=[{...record,decision:'accepted',progress:'reported',outcome:'unknown'}];f.state.revision++;d.getElementById('refresh').click();await settle();
+ assert.equal(d.querySelectorAll('#actions .timeline-item')[1].querySelector('.timeline-collab').title,'Outcome unknown — verify before retrying');
 });

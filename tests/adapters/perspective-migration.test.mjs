@@ -35,7 +35,15 @@ test('perspective migration preserves populated action/catalog/receipt/identity 
  const baseline=await actionCall(ports,'A','get_change_cursor',{}),legacyRequest={schemaVersion:2,operationId:crypto.randomUUID(),expectedRevision:1,kind:'perspective_edit',payload:{id:pid,name:'Version one edit'}};
  const legacyResult=await actionCall(ports,'A','apply_change',legacyRequest);assert.equal(legacyResult.revision,2);assert.equal((await store.readSnapshot('B')).perspectives[0].name,'B view');
  assert.equal((await actionCall(ports,'A','operation_status',{operationId:legacyRequest.operationId})).status,'applied');
+ // A receipt can only be written through the store once 0019 supplies the view column, so the rebuild 0017 performs is
+ // applied again here: the saved receipt and the perspective rows then cross the same table rebuild as in production.
+ const legacyTables=['perspectives','operations'],crossedBefore=Object.fromEntries(legacyTables.map(table=>[table,sql.prepare('SELECT '+(table==='perspectives'?'owner,id,name,description,filter,definition_version,revision,created_at,updated_at':'*')+' FROM '+table+' ORDER BY owner').all()]));
+ sql.exec(readFileSync('drizzle/0017_vengeful_blonde_phantom.sql','utf8'));
+ assert.deepEqual(Object.fromEntries(legacyTables.map(table=>[table,sql.prepare('SELECT '+(table==='perspectives'?'owner,id,name,description,filter,definition_version,revision,created_at,updated_at':'*')+' FROM '+table+' ORDER BY owner').all()])),crossedBefore,'the rebuild preserves the saved rows and the retained receipt');
+ sql.exec(readFileSync('drizzle/0019_perspective_view.sql','utf8'));
+ assert.equal(sql.prepare('SELECT view FROM perspectives').all().every(row=>row.view===null),true);
  const replay=await actionCall(ports,'A','apply_change',legacyRequest);assert.equal(replay.revision,2);assert.equal(replay.perspectives[0].definition_version,1);
+ assert.equal((await actionCall(ports,'A','operation_status',{operationId:legacyRequest.operationId})).status,'applied','the receipt still replays after crossing the rebuild');
  const query={where:{not:{field:'project_id',op:'in',values:[project]}}},versionedRequest={schemaVersion:2,operationId:crypto.randomUUID(),expectedRevision:2,kind:'perspective_edit',payload:{id:pid,query}};
  const result=await actionCall(ports,'A','apply_change',versionedRequest);assert.equal(result.revision,3);assert.equal(result.perspectives[0].definition_version,2);assert.deepEqual(result.perspectives[0].query,{where:{not:{field:'project_id',op:'in',values:[project],include_descendants:true}}});
  const legacyReplayAfterUpgrade=await actionCall(ports,'A','apply_change',legacyRequest);assert.equal(legacyReplayAfterUpgrade.revision,3);assert.equal(legacyReplayAfterUpgrade.perspectives[0].definition_version,2);assert.deepEqual(legacyReplayAfterUpgrade.perspectives[0].query,{where:{not:{field:'project_id',op:'in',values:[project],include_descendants:true}}});assert.equal((await actionCall(ports,'A','operation_status',{operationId:legacyRequest.operationId})).status,'applied');

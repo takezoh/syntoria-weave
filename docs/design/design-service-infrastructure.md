@@ -32,7 +32,6 @@ source_paths:
 - scripts/backup.ts
 - scripts/build-node.mjs
 - scripts/build-all.mjs
-- scripts/run-framework.mjs
 summary: Node HTTP composition, verified identities, PostgreSQL transactions and Cloud
   Run operations.
 ---
