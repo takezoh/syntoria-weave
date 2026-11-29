@@ -827,6 +827,16 @@ test('a Timeline open button opens its item whether or not a text selection exis
  assert.equal(d.getElementById('titleView').textContent,'保存済み');
  selection.removeAllRanges();
 });
+test('a press on a Timeline item body opens that item while a text selection lies in another item',async t=>{
+ const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document,w=f.dom.window;
+ const items=await openTimeline(f),selection=w.getSelection(),range=d.createRange();
+ range.selectNodeContents(items[1].querySelector('.timeline-notes h5'));selection.removeAllRanges();selection.addRange(range);
+ assert.equal(String(selection),'Week 12','the press happens while a non-empty selection lies inside another item');
+ const rows=[...d.querySelectorAll('#actions .timeline-item')];rows[2].querySelector('.timeline-body').dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));await settle();
+ assert.equal(d.getElementById('editor').hidden,false,'a selection in a different item never swallows the press');
+ assert.equal(d.getElementById('titleView').textContent,'Dropped digest');
+ selection.removeAllRanges();
+});
 test('a Timeline item shows the collaboration status its Action row shows and updates it',async t=>{
  const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
  const proposal={title:'Draft reply',instructions:'Original request',scope:'Draft only',outcome:'Draft and references',exclusions:'Do not send',source:'Conversation'};
