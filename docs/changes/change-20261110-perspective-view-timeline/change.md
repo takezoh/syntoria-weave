@@ -72,8 +72,9 @@ source_paths:
 - lib/ui/components/outline-list.ts
 - lib/ui/effects/dom.js
 - lib/widget.ts
-summary: A perspective carries an optional timeline view stored in a nullable constrained
-  column and rendered as a reading Timeline; list remains the unstored default.
+summary: A perspective carries an optional timeline view stored as nullable text constrained
+  to NULL or timeline in PostgreSQL and rendered as a reading Timeline; list remains
+  the unstored default.
 ---
 
 ## Summary
