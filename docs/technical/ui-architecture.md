@@ -45,6 +45,7 @@ lib/ui/
 │   ├── changes-panel.ts              Changes view rendering from typed feed data
 │   ├── inspector-panel.ts            inspector rendering from typed view data
 │   ├── rich-text.ts                  Title/Notes rich text rendering from typed nodes
+│   ├── timeline-item.ts              reading Timeline item from typed view data
 │   └── outline-list.ts               outline rendering from typed row data
 ├── effects/
 │   ├── diagnostics.ts                optional diagnostics port
@@ -79,6 +80,7 @@ lib/ui/
     ├── rich-text.ts                  pure Markdown-subset parsing and link safety
     ├── selection-context.ts          confirmed selection projection and Action eligibility
     ├── feedback.ts                   independent read, notice, recovery and pane projections
+    ├── timeline.ts                   pure reading-Timeline item projection and date choice
     ├── transient-create.ts           pure temporary creation state
     ├── tree-drop.ts                  pure tree-drop decisions
     ├── types.ts                      data-only UI state and snapshot DTOs
@@ -144,6 +146,14 @@ Action rows mark proposals still awaiting the person (pending, deferred or in re
 
 
 Pull presentation is separate from gesture arbitration and refresh scheduling. `model/pull-feedback.ts` projects tracking, held refresh and settlement; `effects/pull-feedback.ts` moves only `#listPullContent`, with the icon affordance immediately above that content. The scroll viewport, header and detail toolbars remain stationary. Tracking has no transition; release and settlement ease back unless reduced motion is requested. The existing refresh coordinator alone determines read settlement. Background reads never start pull presentation, and page, viewport and lifecycle resets prevent stale completion from restoring it.
+
+### Reading Timeline
+
+A saved perspective with `view:'timeline'` renders the same evaluated matches as a reading Timeline instead of Action rows. `model/navigation.ts` decides the view and the labelled date from the saved definition, `model/timeline.ts` projects each match into a readonly item (date, Title, full parsed Notes, Tags and the lifecycle distinction), and `components/timeline-item.ts` renders it. The order is exactly the saved query result; the Timeline never re-sorts by date. The date is the leading date sort key, or the Action's `created_at` when the saved order has none or that column is empty for the match.
+
+Notes reuse the existing rich-text model and component, so headings, lists, links, code and quotes render as typed blocks, raw HTML stays text, and links open only safe schemes through the host `ui/open-link` request. A link press and an active text selection are not the row gesture. Selecting a Timeline item opens the existing inspector through the same controller path as an Action row, so lifecycle changes keep using the ordinary operation lane. Timeline items carry no drag handle, swipe or hold arbitration: the order belongs to the saved sort, so no drag or gesture reorders or moves them.
+
+`components/outline-list.ts` builds Timeline items from the same per-occurrence node maps and signatures it uses for rows, so an unchanged item keeps its DOM nodes and a redraw or refresh preserves text selection and reading position. Switching to another view replaces the timeline elements through the same reconciliation. The layout uses the existing colour tokens, keeps the timeline body as the minimum-width column, and lets long URLs and code blocks scroll inside their own block so the page itself never scrolls horizontally.
 
 ## Contextual feedback and recovery
 

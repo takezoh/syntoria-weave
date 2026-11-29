@@ -18,7 +18,7 @@ export function installScreen(document: Document, window: Window, elements: Scre
       ? [...elements.listScroller.querySelectorAll<HTMLElement>('[data-occurrence-key], [data-outline-key]')]
         .find(candidate => candidate.dataset.occurrenceKey === key || candidate.dataset.outlineKey === key)
       : null;
-    const target = row?.querySelector<HTMLElement>('.action-select, .catalog-select');
+    const target = row?.querySelector<HTMLElement>('.action-select, .catalog-select, .timeline-open');
     (target ?? elements.listScroller).focus({preventScroll: true});
   }
 

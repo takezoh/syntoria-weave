@@ -18,21 +18,23 @@ const dom=new JSDOM(html,{url:'https://fictional.invalid',runScripts:'dangerousl
  const timeout=w.setTimeout.bind(w),clear=w.clearTimeout.bind(w);let timer=100;
  w.setTimeout=(fn,ms)=>{if(ms===20000||ms===500){const n=++timer;timers.set(n,fn);return n;}return timeout(fn,ms);};w.clearTimeout=n=>{timers.delete(n);clear(n);};
  if(options.resizeObserver)w.ResizeObserver=options.resizeObserver;
+ // Responses are read by the widget realm, so every payload crosses the JSON wire like a host postMessage does.
+ const snapshot=()=>w.JSON.parse(w.JSON.stringify(state));
  w.confirm=()=>true;w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};w.HTMLDialogElement.prototype.close=function(){this.open=false;};
  w.postMessage=m=>{if(typeof m.method!=='string'){hostResponses.push(structuredClone(m));return;}if(m.id==null)return;let result;
  if(m.method==='ui/initialize')result=options.initialize||{};else if(m.method==='ui/request-display-mode'){requests.push({method:m.method,args:structuredClone(m.params)});result={mode:options.actualMode||m.params.mode};}else if(m.method==='ui/open-link'){requests.push({method:m.method,args:structuredClone(m.params)});result=options.openLink||{};}else if(m.method==='web/sign-out'){requests.push({method:m.method});result={};}else{const {name,arguments:a}=m.params;requests.push({name,args:structuredClone(a)});
   if(name==='list_actions')result={structuredContent:w.JSON.parse(JSON.stringify(state))};
   else if(name==='preview_change'&&options.previewError)result={isError:true,structuredContent:{error:options.previewError}};
   else if(name==='preview_change')result={structuredContent:{expectedRevision:state.revision,kind:a.kind,payload:a.kind==='defer'&&a.payload.date?{id:a.payload.id,until:dateDefer(a.payload.date,a.payload.timezone)}:a.payload,affected:[action],warnings:options.warnings||[],evaluatedAt:state.retrieved_at}};
-  else if(name==='apply_change'&&a.kind==='add'){if(lost){lastLost=m;return;}const createdId='f25a36bb-3eef-4c21-b3ee-0cc45cb596ab';let created=state.actions.find(x=>x.id===createdId);if(!created){created={...action,...a.payload,id:createdId,title:a.payload.title,notes:a.payload.notes,created_at:options.creationTimestamp||'2026-10-02T03:04:05.000Z',updated_at:options.creationTimestamp||'2026-10-02T03:04:05.000Z',project_id:a.payload.project_id??null,tags:(a.payload.tag_ids||[]).map(id=>({id,name:state.tags?.find(t=>t.id===id)?.name||id}))};state.actions.push(created);if(created.project_id===null)state.list_scopes.inbox.push(created.id);state.revision++;}result={structuredContent:{...structuredClone(state),result:{operationId:a.operationId,resolved:{actions:[{id:createdId}]}}}};}
-  else if(name==='apply_change'&&['project_get_or_create','tag_get_or_create','project_add','tag_add'].includes(a.kind)){if(lost){lastLost=m;return;}const kind=a.kind.startsWith('project')?'project':'tag',catalog=state[kind==='project'?'projects':'tags']||(state[kind==='project'?'projects':'tags']=[]);let record=a.kind.endsWith('_add')?null:catalog.find(n=>n.name===a.payload.name.trim()&&(n.parent_id??null)===(a.payload.parent_id??null));const created=!record;if(!record){record={id:kind==='project'?'63620a50-eaa0-4e5c-8022-a8e84940a6b2':'31879f0d-4a9c-44a6-af42-0f3f5f03b8ce',name:a.payload.name.trim(),description:'',parent_id:a.payload.parent_id??null,order:0};catalog.push(record);state.revision++;}result={structuredContent:{...structuredClone(state),result:{operationId:a.operationId,resolved:{[kind]:{id:record.id,created}}}}};}
-  else if(name==='apply_change'&&['project_edit','tag_edit'].includes(a.kind)){if(lost){lastLost=m;return;}const catalog=state[a.kind==='project_edit'?'projects':'tags'],target=catalog.find(n=>n.id===a.payload.id);Object.assign(target,a.payload);if(a.payload.name!==undefined)target.name=a.payload.name.trim();state.revision++;result={structuredContent:{...structuredClone(state),result:{operationId:a.operationId}}};}
-  else if(name==='apply_change'){if(lost){lastLost=m;return;}const target=state.actions.find(x=>x.id===a.payload.id)||action;if(a.kind==='action_tag'){target.tags=target.tags||[];if(a.payload.enabled&&!target.tags.some(tag=>tag.id===a.payload.tag_id))target.tags.push({id:a.payload.tag_id});if(!a.payload.enabled)target.tags=target.tags.filter(tag=>tag.id!==a.payload.tag_id);}else if(a.kind==='complete'){target.status='completed';target.view='completed';}else if(a.kind==='release'){target.defer_until=null;target.defer_reasons=[];}else if(a.kind==='defer'){target.defer_until=a.payload.until;}else if(a.kind==='status'){target.status=a.payload.status;state.list_scopes.waiting=target.status==='on-hold'?[target.id]:[];}else{Object.assign(target,a.payload);}state.list_scopes.flagged=target.flagged&&target.view==='normal'?[target.id]:[];target.revision++;target.updated_at=options.writeTimestamp||'2026-10-02T03:04:05.000Z';state.revision++;result={structuredContent:{...structuredClone(state),result:{operationId:a.operationId,changedIds:[target.id]}}};}
-  else if(name==='capture_intent'){if(lost){lastLost=m;return;}const captured={...action,id:'f25a36bb-3eef-4c21-b3ee-0cc45cb596ab',title:a.title,notes:a.text};state.actions.push(captured);state.list_scopes.inbox.push(captured.id);state.revision++;result={structuredContent:{...structuredClone(state),result:{operationId:a.operationId}}};}
-  else if(name==='add_action'){if(lost){lastLost=m;return;}result={structuredContent:{...structuredClone(state),result:{operationId:a.request_id}}};}
+  else if(name==='apply_change'&&a.kind==='add'){if(lost){lastLost=m;return;}const createdId='f25a36bb-3eef-4c21-b3ee-0cc45cb596ab';let created=state.actions.find(x=>x.id===createdId);if(!created){created={...action,...a.payload,id:createdId,title:a.payload.title,notes:a.payload.notes,created_at:options.creationTimestamp||'2026-10-02T03:04:05.000Z',updated_at:options.creationTimestamp||'2026-10-02T03:04:05.000Z',project_id:a.payload.project_id??null,tags:(a.payload.tag_ids||[]).map(id=>({id,name:state.tags?.find(t=>t.id===id)?.name||id}))};state.actions.push(created);if(created.project_id===null)state.list_scopes.inbox.push(created.id);state.revision++;}result={structuredContent:{...snapshot(),result:{operationId:a.operationId,resolved:{actions:[{id:createdId}]}}}};}
+  else if(name==='apply_change'&&['project_get_or_create','tag_get_or_create','project_add','tag_add'].includes(a.kind)){if(lost){lastLost=m;return;}const kind=a.kind.startsWith('project')?'project':'tag',catalog=state[kind==='project'?'projects':'tags']||(state[kind==='project'?'projects':'tags']=[]);let record=a.kind.endsWith('_add')?null:catalog.find(n=>n.name===a.payload.name.trim()&&(n.parent_id??null)===(a.payload.parent_id??null));const created=!record;if(!record){record={id:kind==='project'?'63620a50-eaa0-4e5c-8022-a8e84940a6b2':'31879f0d-4a9c-44a6-af42-0f3f5f03b8ce',name:a.payload.name.trim(),description:'',parent_id:a.payload.parent_id??null,order:0};catalog.push(record);state.revision++;}result={structuredContent:{...snapshot(),result:{operationId:a.operationId,resolved:{[kind]:{id:record.id,created}}}}};}
+  else if(name==='apply_change'&&['project_edit','tag_edit'].includes(a.kind)){if(lost){lastLost=m;return;}const catalog=state[a.kind==='project_edit'?'projects':'tags'],target=catalog.find(n=>n.id===a.payload.id);Object.assign(target,a.payload);if(a.payload.name!==undefined)target.name=a.payload.name.trim();state.revision++;result={structuredContent:{...snapshot(),result:{operationId:a.operationId}}};}
+  else if(name==='apply_change'){if(lost){lastLost=m;return;}const target=state.actions.find(x=>x.id===a.payload.id)||action;if(a.kind==='action_tag'){target.tags=target.tags||[];if(a.payload.enabled&&!target.tags.some(tag=>tag.id===a.payload.tag_id))target.tags.push({id:a.payload.tag_id});if(!a.payload.enabled)target.tags=target.tags.filter(tag=>tag.id!==a.payload.tag_id);}else if(a.kind==='complete'){target.status='completed';target.view='completed';}else if(a.kind==='release'){target.defer_until=null;target.defer_reasons=[];}else if(a.kind==='defer'){target.defer_until=a.payload.until;}else if(a.kind==='status'){target.status=a.payload.status;state.list_scopes.waiting=target.status==='on-hold'?[target.id]:[];}else{Object.assign(target,a.payload);}state.list_scopes.flagged=target.flagged&&target.view==='normal'?[target.id]:[];target.revision++;target.updated_at=options.writeTimestamp||'2026-10-02T03:04:05.000Z';state.revision++;result={structuredContent:{...snapshot(),result:{operationId:a.operationId,changedIds:[target.id]}}};}
+  else if(name==='capture_intent'){if(lost){lastLost=m;return;}const captured={...action,id:'f25a36bb-3eef-4c21-b3ee-0cc45cb596ab',title:a.title,notes:a.text};state.actions.push(captured);state.list_scopes.inbox.push(captured.id);state.revision++;result={structuredContent:{...snapshot(),result:{operationId:a.operationId}}};}
+  else if(name==='add_action'){if(lost){lastLost=m;return;}result={structuredContent:{...snapshot(),result:{operationId:a.request_id}}};}
   else if(name==='operation_status')result={structuredContent:{status:'not_observed',result:null}};
   else if(name==='list_recent_changes')result=options.recentChanges?{structuredContent:w.JSON.parse(JSON.stringify(options.recentChanges(a,state)))}:{isError:true,structuredContent:{error:{code:'unavailable'}}};
-  else if(name==='undo_change'){if(lost){lastLost=m;return;}state.revision++;result={structuredContent:{...structuredClone(state),result:{operationId:a.operationId,revision:state.revision,changedIds:[]}}};}
+  else if(name==='undo_change'){if(lost){lastLost=m;return;}state.revision++;result={structuredContent:{...snapshot(),result:{operationId:a.operationId,revision:state.revision,changedIds:[]}}};}
  }
  if(m.method==='ui/initialize')options.duringInitialize?.(w,m);queueMicrotask(()=>w.dispatchEvent(new w.MessageEvent('message',{source:w,data:{jsonrpc:'2.0',id:m.id,result}})));
  };
@@ -654,4 +656,131 @@ test('unchanged read feedback does not repeat live announcements on draft public
  const f=createFixture();t.after(()=>f.dom.window.close());await settle();selectFirst(f);editText(f);const d=f.dom.window.document,w=f.dom.window,live=d.getElementById('refreshStatus');const records=[];const observer=new w.MutationObserver(items=>records.push(...items));observer.observe(live,{childList:true,characterData:true,subtree:true});
  const notes=d.getElementById('editNotes');notes.value='One';notes.dispatchEvent(new w.Event('input',{bubbles:true}));notes.value='Two';notes.dispatchEvent(new w.Event('input',{bubbles:true}));await settle();assert.equal(records.length,0);observer.disconnect();
  notes.dispatchEvent(new w.Event('blur'));await settle();for(const id of ['undo','dismissNotice']){assert.equal(d.getElementById(id).textContent,'');assert(d.getElementById(id).getAttribute('aria-label'));assert(d.getElementById(id).title);}
+});
+
+const readingNotes='# Week 12\n\n- shipped **A**\n- see [docs](https://example.test/docs)\n\n<img src=x onerror=alert(1)>\n\n```const veryLong = "https://example.test/example-example-example-example-example-example-example-example-x"```';
+const timelinePerspective='00000000-0000-4000-8000-000000000201';
+function timelineFixture(options={}){
+ return createFixture(widgetHtml,{...options,prepareState(state,action){
+  action.notes=readingNotes;action.is_deferred=false;
+  state.actions.push({...action,id:'00000000-0000-4000-8000-000000000202',title:'Second digest',notes:'Later **body**',created_at:'2026-10-02T00:00:00.000Z',status:'completed',is_deferred:false,tags:[{id:'00000000-0000-4000-8000-000000000203',name:'Digest',path:'Reading/Digest'}]});
+  state.actions.push({...action,id:'00000000-0000-4000-8000-000000000204',title:'Dropped digest',notes:'',status:'dropped',created_at:'2026-09-01T00:00:00.000Z',is_deferred:false,tags:[]});
+  state.list_scopes.completed=[action.id];state.list_scopes.cancelled=['00000000-0000-4000-8000-000000000204'];
+  state.perspectives.push({id:timelinePerspective,name:'Reading',description:'Weekly reading',view:'timeline',definition_version:2,query:{where:{field:'status',op:'in',values:['active','on-hold','completed','dropped']},order_by:[{field:'created_at',direction:'desc'}]}});
+  options.prepareState?.(state,action);
+ }});
+}
+async function openTimeline(f){
+ const d=f.dom.window.document;d.getElementById('navigationToggle').click();
+ d.querySelector('[data-focus-key="perspective:'+timelinePerspective+'"]').click();await settle();
+ return [...d.querySelectorAll('#actions .timeline-item')];
+}
+test('a timeline perspective reads each matched Action in the saved order with its date, full Notes and Tags',async t=>{
+ const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
+ const items=await openTimeline(f);
+ assert.deepEqual(items.map(node=>node.dataset.actionId),['00000000-0000-4000-8000-000000000202',f.action.id,'00000000-0000-4000-8000-000000000204']);
+ assert.equal(d.getElementById('scopeTitle').textContent,'Reading');assert.equal(d.getElementById('scopeDescription').textContent,'Weekly reading');
+ assert.equal(d.getElementById('actions').classList.contains('timeline'),true);assert.equal(d.getElementById('actions').getAttribute('role'),'list');
+ assert.equal(items[0].querySelector('time').getAttribute('datetime'),'2026-10-02T00:00:00.000Z');assert(items[1].querySelector('time').textContent.trim().length>0);
+ assert.equal(items[1].querySelector('.timeline-title').textContent,'保存済み');assert.equal(items[1].querySelector('.timeline-notes h5').textContent,'Week 12');
+ assert.equal(items[1].querySelector('.timeline-notes strong').textContent,'A');assert.equal(items[1].querySelector('.timeline-notes code').textContent.includes('https://example.test/'),true);
+ assert.deepEqual([...items[1].querySelectorAll('.timeline-notes a')].map(a=>[a.textContent,a.getAttribute('href'),a.target,a.rel]),[['docs','https://example.test/docs','_blank','noopener noreferrer']]);
+ assert.equal(items[1].querySelector('.timeline-notes img'),null);assert.match(items[1].querySelector('.timeline-notes').textContent,/<img src=x onerror=alert\(1\)>/);
+ assert.deepEqual([...items[0].querySelectorAll('.timeline-tags .badge')].map(node=>node.textContent),['Reading/Digest']);
+ assert.equal(items[0].querySelector('.timeline-status').textContent,'Done');assert.equal(items[1].querySelector('.timeline-status'),null,'an ordinary open Action adds no status label');assert.equal(items[2].querySelector('.timeline-status').textContent,'Dropped');
+ assert.deepEqual(items.map(node=>node.dataset.status),['completed','active','dropped']);
+ assert.match(d.querySelector('style').textContent,/\.timeline-item\{/,'the Timeline layout ships with the widget styles');
+});
+test('a Timeline item opens the existing Inspector and shows only that item as the open occurrence',async t=>{
+ const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
+ const items=await openTimeline(f);
+ items[1].querySelector('.timeline-open').click();await settle();
+ assert.equal(d.getElementById('editor').hidden,false);assert.equal(d.getElementById('titleView').textContent,'保存済み');
+ const opened=[...d.querySelectorAll('#actions .timeline-item')];
+ assert.deepEqual(opened.map(node=>node.classList.contains('selected')),[false,true,false]);
+ assert.deepEqual(opened.map(node=>node.querySelector('.timeline-open').getAttribute('aria-pressed')),['false','true','false']);
+ assert.deepEqual([...d.querySelectorAll('#statusIcons [data-status]')].map(b=>b.dataset.status),['active','on-hold','completed','dropped']);
+ d.querySelector('[data-status="on-hold"]').click();await settle();
+ const kinds=f.requests.filter(request=>request.name==='apply_change').map(request=>request.args.kind);assert.deepEqual(kinds.filter(kind=>kind==='status'),['status']);
+ d.getElementById('closeEditor').click();await settle();assert.equal(d.getElementById('editor').hidden,true);
+ assert.deepEqual([...d.querySelectorAll('#actions .timeline-item')].map(node=>node.classList.contains('selected')),[false,false,false],'closing the details clears the open occurrence');
+});
+test('a Timeline link and an active text selection are not the open gesture',async t=>{
+ const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document,w=f.dom.window;
+ await openTimeline(f);
+ const link=d.querySelectorAll('#actions .timeline-item')[1].querySelector('.timeline-notes a'),click=new w.MouseEvent('click',{bubbles:true,cancelable:true});link.dispatchEvent(click);await settle();
+ assert.equal(click.defaultPrevented,true);assert.deepEqual(f.requests.filter(request=>request.method==='ui/open-link').map(request=>request.args),[{url:'https://example.test/docs'}]);
+ assert.equal(d.getElementById('editor').hidden,true,'a link inside the Notes does not open the details');
+ const row=d.querySelectorAll('#actions .timeline-item')[1];
+ const range=d.createRange();range.selectNodeContents(row.querySelector('.timeline-notes h5'));const selection=w.getSelection();selection.removeAllRanges();selection.addRange(range);
+ row.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));await settle();
+ assert.equal(d.getElementById('editor').hidden,true,'selecting text in the body does not open the details');
+ selection.removeAllRanges();
+});
+test('Timeline refresh keeps unchanged items, its reading position and the saved view, and a changed link opens its new URL',async t=>{
+ const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document,w=f.dom.window;
+ const items=await openTimeline(f),list=d.querySelector('.list-panel');
+ Object.defineProperties(list,{scrollHeight:{value:2400},clientHeight:{value:600}});list.scrollTop=680;
+ const notesNodes=[...items[1].querySelectorAll('.timeline-notes *')];
+ const range=d.createRange();range.selectNodeContents(items[1].querySelector('.timeline-notes h5'));const selection=w.getSelection();selection.removeAllRanges();selection.addRange(range);
+ d.getElementById('refresh').click();await settle();
+ assert.deepEqual([...d.querySelectorAll('#actions .timeline-item')],items,'an unchanged read never rebuilds the items');
+ assert.deepEqual([...items[1].querySelectorAll('.timeline-notes *')],notesNodes);
+ assert.equal(w.getSelection().toString(),'Week 12','the text selection survives the redraw');assert.equal(list.scrollTop,680);
+ selection.removeAllRanges();
+ f.state.actions.find(action=>action.id==='00000000-0000-4000-8000-000000000204').title='Renamed digest';f.state.revision++;d.getElementById('refresh').click();await settle();
+ const changed=[...d.querySelectorAll('#actions .timeline-item')];
+ assert.equal(changed[0],items[0]);assert.equal(changed[1],items[1],'unchanged items keep their nodes');
+ assert.notEqual(changed[2],items[2]);assert.equal(changed[2].querySelector('.timeline-title').textContent,'Renamed digest');
+ assert.equal(list.scrollTop,680);
+ const read=f.state.actions.find(action=>action.id===f.action.id);read.notes='See [docs](https://example.test/changed)';f.state.revision++;d.getElementById('refresh').click();await settle();
+ const linked=d.querySelectorAll('#actions .timeline-item')[1],anchor=linked.querySelector('.timeline-notes a');
+ assert.equal(anchor.getAttribute('href'),'https://example.test/changed');
+ const opened=f.requests.filter(request=>request.method==='ui/open-link').length;
+ anchor.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));await settle();
+ assert.deepEqual(f.requests.filter(request=>request.method==='ui/open-link').map(request=>request.args).at(-1),{url:'https://example.test/changed'},'a retained-looking link opens the URL it now shows');
+ assert.equal(f.requests.filter(request=>request.method==='ui/open-link').length,opened+1);
+ const row=d.querySelector('.timeline-item');assert.equal(row.draggable,false);assert.equal(row.querySelector('.action-select'),null);
+ touchAt(w,row.querySelector('.timeline-open'),'touchstart',20,130,77);runTimers(f);assert.equal(row.classList.contains('lifted'),false);assert.equal(d.getElementById('moveChooser').hidden,true);
+ touchAt(w,w,'touchend',20,130,77);await settle();assert.equal(d.getElementById('moveChooser').hidden,true,'a Timeline offers no hold-to-move gesture');
+ d.querySelectorAll('#actions .timeline-item')[1].querySelector('.timeline-open').click();await settle();editText(f);
+ const draft=d.getElementById('editNotes');draft.value='unsaved proposal';draft.dispatchEvent(new w.Event('input',{bubbles:true}));d.getElementById('refresh').click();await settle();
+ assert.equal(d.getElementById('editNotes'),draft);assert.equal(draft.value,'unsaved proposal','an unsaved reading edit survives the redraw');assert.equal(d.getElementById('textEdit').hidden,false);
+ d.getElementById('closeEditor').click();await settle();
+ d.querySelector('#viewRail [data-view="inbox"]').click();await settle();
+ assert.equal(d.getElementById('actions').classList.contains('timeline'),false);assert.equal(d.querySelectorAll('#actions .timeline-item').length,0);assert.ok(d.querySelector('#actions .action-row'));
+});
+test('a Timeline shows its date in the host timezone and re-renders the day when the host changes it',async t=>{
+ const f=timelineFixture({initialize:{hostContext:{locale:'en-US',timeZone:'Pacific/Kiritimati'}}});t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document,w=f.dom.window;
+ const items=await openTimeline(f);
+ assert.equal(items[0].querySelector('time').textContent,'Fri, Oct 2');assert.equal(items[0].querySelector('time').getAttribute('datetime'),'2026-10-02T00:00:00.000Z');
+ w.dispatchEvent(new w.MessageEvent('message',{source:w,data:{jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{locale:'en-US',timeZone:'Pacific/Pago_Pago'}}}));
+ await settle();
+ const updated=[...d.querySelectorAll('#actions .timeline-item')];
+ assert.equal(updated[0].querySelector('time').textContent,'Thu, Oct 1','the Timeline day follows the host timezone');
+ assert.equal(updated[0].querySelector('time').getAttribute('datetime'),'2026-10-02T00:00:00.000Z');
+});
+test('a lost result while a Timeline is shown retains its exact request across refresh and retries it unchanged',async t=>{
+ const f=timelineFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
+ await openTimeline(f);
+ d.querySelectorAll('#actions .timeline-item')[1].querySelector('.timeline-open').click();await settle();editText(f);
+ const notes=d.getElementById('editNotes');f.setLost(true);
+ notes.value='Retained while reading';notes.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));notes.dispatchEvent(new f.dom.window.Event('blur'));await settle();
+ for(const callback of [...f.timers.values()])callback();await settle();
+ assert.equal(d.getElementById('unknown').hidden,false);
+ const sent=f.requests.filter(request=>request.name==='apply_change').at(-1);
+ d.getElementById('refresh').click();await settle();
+ assert.equal(d.getElementById('unknown').hidden,false,'a read while the result is unknown keeps the recovery');
+ assert.equal(d.querySelectorAll('#actions .timeline-item').length,3);assert.equal(d.getElementById('editNotes'),notes);assert.equal(notes.value,'Retained while reading');
+ f.setLost(false);d.getElementById('retry').click();await settle();
+ assert.deepEqual(f.requests.filter(request=>request.name==='apply_change').at(-1).args,sent.args,'the retry repeats the exact request');
+ assert.equal(d.getElementById('unknown').hidden,true);
+ assert.equal(f.state.actions.find(action=>action.id===f.action.id).notes,'Retained while reading');
+});
+test('a narrow Timeline keeps its reading items and returns from the opened details to the same list',async t=>{
+ const f=timelineFixture({matchMedia:mobileMatchMedia});t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
+ const items=await openTimeline(f);assert.equal(items.length,3);assert.match(d.querySelector('style').textContent,/@media\(max-width:850px\)\{\.timeline-item\{/);
+ items[1].querySelector('.timeline-open').click();await settle();assert.equal(d.querySelector('main').dataset.mobileScreen,'action');assert.equal(d.getElementById('editor').hidden,false);
+ d.getElementById('backToList').click();f.flushFrames();await settle();assert.equal(d.querySelector('main').dataset.mobileScreen,'list');
+ assert.equal(d.querySelectorAll('#actions .timeline-item').length,3);assert.equal(d.activeElement.dataset.focusKey,'select:'+f.action.id);
 });

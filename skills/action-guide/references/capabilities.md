@@ -41,7 +41,7 @@ The current source advertises input schemas but no output schemas. The typed cha
 - Parent Defer affects descendant visibility without overwriting their dates. Completing a parent completes descendants atomically; completing children never completes the parent automatically. Descendants can later reopen independently.
 - Action relations are parent-child containment only. Sibling order expresses intended sequence without restricting execution. Flags are direct booleans without inheritance.
 - Projects and tags have separate classification hierarchies. Their names and display paths are not record identity. Notes and descriptions preserve user text and are not executable policy.
-- Saved perspectives retain versioned filters or structured queries with optional view ordering. They do not copy actions or change their durable sibling order. The shared UI displays definition summaries but has no query editor.
+- Saved perspectives retain versioned filters or structured queries with optional multi-key ordering, and an optional list or timeline view. A timeline perspective reads each match's date, Title, full Notes and Tags in the saved order. They do not copy actions or change their durable sibling order. The shared UI displays definition summaries and the chosen view but has no query or view editor.
 - Planned-work dates, duration estimates, prerequisite edges and sequential/parallel execution modes are not supported fields.
 
 ## Write guarantees and limits

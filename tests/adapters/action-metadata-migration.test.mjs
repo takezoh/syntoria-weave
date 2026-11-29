@@ -19,7 +19,7 @@ test('metadata SQLite migration adds current action shape and preserves special 
  sql.prepare('INSERT INTO operations(owner,operation_id,canonical_payload,result,delta,revision_before,revision_after,undo_of,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
   .run('A',uuid,'{}',JSON.stringify({operationId:uuid,revision:1,changedIds:[uuid]}),JSON.stringify(delta),0,1,null,now);
 
- sql.exec(readFileSync('drizzle/0018_action_metadata.sql','utf8'));
+ sql.exec(readFileSync('drizzle/0018_action_metadata.sql','utf8'));sql.exec(readFileSync('drizzle/0019_perspective_view.sql','utf8'));
  const store=createD1ActionStore(fixture.db,{userId:'A'}),ports={store,clock:()=>now,newId:()=>crypto.randomUUID()};
  const snapshot=await store.readSnapshot('A');
  assert.equal(snapshot.actions[0].metadata,'');assert.equal(snapshot.actions[0].notes,notes);

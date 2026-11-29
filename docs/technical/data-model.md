@@ -15,7 +15,7 @@ The model represents shared state used by the human and authorized AI consumers:
 | tags | user, id | local name, description, parent_id, revision, timestamps |
 | action_tags | user, action_id, tag_id | many-to-many association and revision |
 | catalog_identity_ledger | user, kind, identity | reserved catalog IDs and latest project/tag/action_tag mutation revision |
-| perspectives | user, id | name, description, filter, definition_version, revision, created_at, updated_at |
+| perspectives | user, id | name, description, filter, definition_version, view, revision, created_at, updated_at |
 | operations | user, operation_id | canonical request, result, delta, before/after revision, undo_of, timestamp, whether the person or a client connection made it, the committing OAuth client (provenance only) and the caller's optional summary |
 | client_names | user, client_id | the connected client's latest unverified registration name, for display |
 
@@ -115,7 +115,9 @@ Undo compares the current action state and revision with its recorded after-stat
 
 ## Saved perspectives
 
-A perspective is a user-scoped View storing extraction conditions in an explicit variant. It contains id, name, description, definition_version (1 or 2), the version-specific body in the physical `filter` serialized-JSON TEXT column, revision and timestamps; `user_id` is mandatory in SQL and supplied by trusted server context, omitted from user-scoped domain snapshots. Domain/API snapshots expose exactly `{definition_version:1, filter}` or `{definition_version:2, query}`. The legacy column name is a storage detail; callers never receive a query under `filter`. IDs are server-generated and remain reserved after removal. Names need not be unique.
+A perspective is a user-scoped View storing extraction conditions in an explicit variant. It contains id, name, description, definition_version (1 or 2), the version-specific body in the physical `filter` serialized-JSON TEXT column, an optional `view` column, revision and timestamps; `user_id` is mandatory in SQL and supplied by trusted server context, omitted from user-scoped domain snapshots. Domain/API snapshots expose exactly `{definition_version:1, filter}` or `{definition_version:2, query}`, plus `view:'timeline'` only when the reading Timeline was chosen. The legacy column name is a storage detail; callers never receive a query under `filter`. IDs are server-generated and remain reserved after removal. Names need not be unique.
+
+The `view` column is nullable text added by the additive [migration 0016](../../db/postgres/migrations/0016_perspective_view.sql): NULL is the default Action List, and only `timeline` is ever stored. The default `list` value is normalized away before persistence, so rows saved before the column existed, their receipts and their deltas stay valid without rewriting, and Undo comparison stays byte-identical for perspectives that never selected a Timeline. [Physical transfer](infrastructure-runbook.md) version 11 includes the column.
 
 Version 1 filters accept statuses (unique lifecycle array), is_deferred, flagged, project_id (UUID/null), tag_id and include_descendants. Conditions combine with AND; status values are alternatives within the array. Omission is unrestricted, {} matches all lifecycle states, and statuses:[] matches none. Explicit project_id:null means unassigned. Omitted `include_descendants` is false for v1. Version 2 stores the structured `query` AST documented in [perspective-query](perspective-query.md); classification leaves default `include_descendants` to true. Query normalization and reference guards include negative and set predicates.
 

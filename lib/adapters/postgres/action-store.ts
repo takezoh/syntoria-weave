@@ -14,7 +14,7 @@ const tables={
  actions:{columns:['id','title','revision','parent_id','project_id','status','due_at','defer_until','notes','metadata','order','flagged','created_at','updated_at'],keys:['id'],text:['title','notes','metadata']},
  projects:{columns:['id','name','description','parent_id','order','revision','created_at','updated_at'],keys:['id'],text:['name','description']},
  tags:{columns:['id','name','description','parent_id','order','revision','created_at','updated_at'],keys:['id'],text:['name','description']},
- perspectives:{columns:['id','name','description','filter','definition_version','revision','created_at','updated_at'],keys:['id'],text:['name','description']},
+ perspectives:{columns:['id','name','description','filter','definition_version','view','revision','created_at','updated_at'],keys:['id'],text:['name','description']},
  action_tags:{columns:['action_id','tag_id','revision'],keys:['action_id','tag_id'],text:[]},
  catalog_identity_ledger:{columns:['kind','identity','revision'],keys:['kind','identity'],text:[]},
 } as const;
