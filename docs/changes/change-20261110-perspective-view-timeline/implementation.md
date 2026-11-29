@@ -15,9 +15,9 @@ role: implementation
 
 ## Storage
 
-- `db/postgres/migrations/0016_perspective_view.sql` adds a nullable `view` text column; `db/schema.ts`, `lib/adapters/postgres/action-store.ts`, `lib/adapters/postgres/migrations.ts` (exact schema check), `lib/adapters/postgres/transfer.ts` (version 11) and `lib/adapters/d1-action-store.ts` list it.
+- `db/postgres/migrations/0016_perspective_view.sql` adds a nullable `view` text column in the repository's constrained form for an optional enumerated column (`text COLLATE "C"` with a check admitting only NULL or `timeline`); `db/schema.ts`, `lib/adapters/postgres/action-store.ts`, `lib/adapters/postgres/migrations.ts` (exact schema check), `lib/adapters/postgres/transfer.ts` (version 11) and `lib/adapters/d1-action-store.ts` list it.
 - `lib/data/model/storage.ts` carries the column in `SnapshotRows`, decodes `NULL` to an absent member and always writes an explicit `view` (the value or `NULL`) so both adapters agree.
-- `drizzle/0019_perspective_view.sql`, the journal entry and its snapshot add the same nullable column to the supplemental SQLite schema.
+- `drizzle/0019_perspective_view.sql`, the journal entry and its snapshot add the same optional column to the supplemental SQLite schema, which stores it as nullable text without repeating the PostgreSQL check.
 
 ## API surface
 

@@ -33,6 +33,13 @@ test('real PostgreSQL stores, reads, replays, rejects and clears a perspective v
   const plainRow = await storedRow(plainId);
   // Name and description are lossless JSON text cells, so the saved string keeps its quotes; the view column is plain text.
   assert.deepEqual([plainRow.name, plainRow.description, plainRow.view, plainRow.definition_version], ['"Plain"', '""', null, 1], 'the default list perspective is saved as no view');
+  // The column admits only NULL and 'timeline', so the database itself rejects any other view on a direct write.
+  await assert.rejects(
+    fixture.admin.query('UPDATE state.perspectives SET view=$1 WHERE user_id=$2 AND id=$3', ['calendar', 'view-user', plainId]),
+    error => error.code === '23514',
+    'a view outside NULL and timeline violates the check constraint'
+  );
+  assert.equal(await storedView(plainId), null, 'the rejected direct write changes nothing');
 
   const clearedRequest = {schemaVersion: 2, operationId: crypto.randomUUID(), expectedRevision: await revision('view-user'), kind: 'perspective_edit', payload: {id: perspectiveId, view: 'list'}};
   const cleared = await call('view-user', 'apply_change', clearedRequest);
