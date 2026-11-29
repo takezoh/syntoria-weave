@@ -14,7 +14,7 @@ test('real PostgreSQL stores, reads, replays, rejects and clears a perspective v
   const call = (user, name, args = {}) => actionCall({store: createPostgresActionStore(fixture.pool, principal(user)), clock: () => now, newId: () => crypto.randomUUID(), changeCursorScope: async () => cursorScope(user, 'test-epoch')}, name, args);
   const revision = async user => (await call(user, 'list_actions')).revision;
   const write = async (user, kind, payload) => call(user, 'apply_change', {schemaVersion: 2, operationId: crypto.randomUUID(), expectedRevision: await revision(user), kind, payload});
-  const storedRow = async (perspectiveId, user = 'view-user') => (await fixture.admin.query('SELECT name, view, definition_version, revision FROM state.perspectives WHERE user_id=$1 AND id=$2', [user, perspectiveId])).rows[0] ?? null;
+  const storedRow = async (perspectiveId, user = 'view-user') => (await fixture.admin.query('SELECT name, description, view, definition_version, revision FROM state.perspectives WHERE user_id=$1 AND id=$2', [user, perspectiveId])).rows[0] ?? null;
   const storedView = async (perspectiveId, user) => (await storedRow(perspectiveId, user))?.view ?? null;
 
   const added = await write('view-user', 'perspective_add', {name: 'Reading', query: {order_by: [{field: 'created_at', direction: 'desc'}]}, view: 'timeline'});
@@ -31,7 +31,8 @@ test('real PostgreSQL stores, reads, replays, rejects and clears a perspective v
   assert.equal(Object.hasOwn(plain.perspectives.find(item => item.id === plainId), 'view'), false);
   assert.equal(await storedView(plainId), null);
   const plainRow = await storedRow(plainId);
-  assert.deepEqual([plainRow.name, plainRow.view, plainRow.definition_version], ['Plain', null, 1], 'the default list perspective is saved as no view');
+  // Name and description are lossless JSON text cells, so the saved string keeps its quotes; the view column is plain text.
+  assert.deepEqual([plainRow.name, plainRow.description, plainRow.view, plainRow.definition_version], ['"Plain"', '""', null, 1], 'the default list perspective is saved as no view');
 
   const clearedRequest = {schemaVersion: 2, operationId: crypto.randomUUID(), expectedRevision: await revision('view-user'), kind: 'perspective_edit', payload: {id: perspectiveId, view: 'list'}};
   const cleared = await call('view-user', 'apply_change', clearedRequest);
