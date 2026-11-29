@@ -27,6 +27,8 @@ export type SnapshotRows = readonly [
   readonly (Pick<Perspective, 'id' | 'name' | 'description' | 'revision' | 'created_at' | 'updated_at'> & {
     definition_version: 1 | 2;
     filter: string;
+    /** The saved view column; null is the default Action List. */
+    view: string | null;
   })[],
 ];
 
@@ -41,6 +43,7 @@ function decodePerspectiveRow(row: SnapshotRows[6][number]): Perspective {
     created_at: row.created_at,
     updated_at: row.updated_at,
     definition_version: row.definition_version,
+    view: row.view ?? undefined,
   };
   return row.definition_version === 1
     ? persistedPerspective({ ...metadata, filter: definition })
@@ -124,9 +127,11 @@ export type StoragePlan = DeepReadonly<{
 }>;
 
 function perspectiveStorageRow(value: Perspective): object {
-  if (value.definition_version === 1) return { ...value, filter: canonical(value.filter) };
+  // The view column is nullable so a row saved before the view existed keeps a null value.
+  const row = { view: value.view ?? null };
+  if (value.definition_version === 1) return { ...value, ...row, filter: canonical(value.filter) };
   const { query, ...metadata } = value;
-  return { ...metadata, filter: canonical(query) };
+  return { ...metadata, ...row, filter: canonical(query) };
 }
 
 /** Build a pure, user-free description of the row writes and enforce all plan budgets. */

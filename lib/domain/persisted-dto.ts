@@ -48,11 +48,12 @@ export function persistedPerspective(value: unknown): Perspective {
   const row = object(value);
   requireFields(row, ['id', 'name', 'description', 'definition_version', 'revision', 'created_at', 'updated_at']);
   const metadata = { id: id(row.id), name: catalogName(row.name), description: description(row.description) };
+  const view = row.view === null || row.view === undefined ? {} : row.view === 'timeline' ? { view: 'timeline' as const } : fail('invalid_state', 'Persisted Perspective view is invalid.');
   if (row.definition_version === 1) {
     requireFields(row, ['filter']);
     if (Object.hasOwn(row, 'query')) fail('invalid_state', 'A V1 Perspective cannot contain a query.');
     return {
-      ...metadata, filter: perspectiveFilter(row.filter), definition_version: 1,
+      ...metadata, ...view, filter: perspectiveFilter(row.filter), definition_version: 1,
       revision: integer(row.revision), created_at: timestamp(row.created_at), updated_at: timestamp(row.updated_at),
     };
   }
@@ -60,7 +61,7 @@ export function persistedPerspective(value: unknown): Perspective {
     requireFields(row, ['query']);
     if (Object.hasOwn(row, 'filter')) fail('invalid_state', 'A V2 Perspective cannot contain a filter.');
     return {
-      ...metadata, query: normalizePerspectiveQuery(row.query), definition_version: 2,
+      ...metadata, ...view, query: normalizePerspectiveQuery(row.query), definition_version: 2,
       revision: integer(row.revision), created_at: timestamp(row.created_at), updated_at: timestamp(row.updated_at),
     };
   }

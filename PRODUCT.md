@@ -57,7 +57,7 @@ Defer an action when it is unnecessary now. A date-only choice resolves to that 
 
 Arrange sibling actions by order and use direct Flags to mark attention. A Flag does not inherit and does not change lifecycle, Due or Defer. The Flag view includes marked normal-view actions; deferred or ended flags remain saved and queryable.
 
-Save a reusable perspective through conversation when you want to repeat a particular selection. Perspectives store extraction conditions only and retain the existing action order. Select a saved perspective in the dedicated UI; create and edit its definition through the tools or API. Ask for candidates matching a purpose or context. Recommendation alone does not hide, complete, defer or drop unselected actions. Return to the full normal, deferred or historical list when needed.
+Save a reusable perspective through conversation when you want to repeat a particular selection. Perspectives store extraction conditions and an optional reading view, and a saved sort order applies when one is set. Select a saved perspective in the dedicated UI; create and edit its definition and view through the tools or API. Ask for candidates matching a purpose or context. Recommendation alone does not hide, complete, defer or drop unselected actions. Return to the full normal, deferred or historical list when needed.
 
 ## State and relationships
 

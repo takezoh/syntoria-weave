@@ -79,10 +79,15 @@ export type SortKey = Readonly<{
   nulls?: 'first' | 'last';
 }>;
 
+/** How a saved perspective renders its matches: the default Action List, or a reading Timeline. */
+export type PerspectiveView = 'list' | 'timeline';
+
 export type PerspectiveMetadata = Readonly<{
   id: string;
   name: string;
   description: string;
+  /** Present only when the saved view differs from the default Action List; `list` is stored as an absent member. */
+  view?: 'timeline';
   revision: number;
   created_at: string;
   updated_at: string;

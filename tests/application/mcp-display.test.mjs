@@ -84,6 +84,14 @@ test('Node MCP publishes the current typed tool and Perspective schemas', async 
   const edit = condition('perspective_edit');
   assert.equal(edit.oneOf.length, 3);
   assert(edit.oneOf.every(schema => schema.additionalProperties === false));
+  for (const schema of [...add.oneOf, ...edit.oneOf]) {
+    assert.deepEqual(schema.properties.view.enum, ['list', 'timeline'], 'every perspective write form accepts a view');
+    assert.match(schema.properties.view.description, /Timeline/);
+  }
+  assert.deepEqual(edit.oneOf[0].anyOf.flatMap(item => item.required), ['name', 'description', 'view'], 'a view-only edit is a complete perspective_edit request');
+  assert.match(tools.find(tool => tool.name === 'list_perspectives').description, /view timeline/);
+  assert.match(tools.find(tool => tool.name === 'query_perspective').description, /written order/);
+  assert.match(apply.description, /view is list or timeline/);
 
   const query = add.oneOf.find(schema => schema.properties.query).properties.query;
   assert.equal(query.properties.order_by.maxItems, 8);
