@@ -7,7 +7,7 @@ role: verification
 
 # Verification
 
-The requester ran `pnpm check`, including the real PostgreSQL suite, on commit `7160587`: 801 tests, 801 passed, 0 failed, cancelled, skipped or todo; lint and typecheck passed; `pnpm build` exited 0. The requester also ran the documentation lint on commit `ce23ae2`, where it passed; commits after `7160587` change documentation only. CI (`check.yml`) has not run.
+`pnpm check`, including the real PostgreSQL suite, ran on commit `1bfdcaa`: 801 tests, 801 passed, 0 failed, cancelled, skipped or todo; lint and typecheck passed; `pnpm build` exited 0 on the same commit. The documentation lint passed on that commit; commits after `1bfdcaa` change documentation only. CI (`check.yml`) has not run.
 
 ## What the tests of this change cover
 
