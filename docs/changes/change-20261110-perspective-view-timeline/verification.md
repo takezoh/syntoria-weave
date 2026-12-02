@@ -7,7 +7,7 @@ role: verification
 
 # Verification
 
-`pnpm check`, including the real PostgreSQL suite, ran on commit `fed38f0`: 803 tests, 803 passed, 0 failed, cancelled, skipped or todo; lint and typecheck passed; `pnpm build` exited 0 on the same commit. Commits after `fed38f0` change documentation only. CI (`check.yml`) has not run.
+`pnpm check`, including the real PostgreSQL suite, ran on commit `fed38f0`: 803 tests, 803 passed, 0 failed, cancelled, skipped or todo; lint and typecheck passed; `pnpm build` exited 0 on the same commit. Commits after `fed38f0` change documentation only. CI (`check.yml`) on `24dc7cb` passed lint and typecheck and 802 of 803 tests; the failing test, `tests/mcp/cloud-plugin.test.mjs` ("renderer and package CLIs build a noninstallable template and a configured personal install root"), fails with the same assertion on `main` at `e50ece0`, the base of this change, and this change does not touch it.
 
 ## What the tests of this change cover
 
