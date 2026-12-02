@@ -13,9 +13,19 @@ export interface NavigationSelection extends NavigationSettings {view:Navigation
 export interface NavigationAction {id:string;title:string;status:string;updated_at:string;project_id?:string|null;project_path?:string|null;tags?:{id:string;name:string;path?:string}[];is_deferred?:boolean;flagged?:boolean;[key:string]:unknown}
 export interface NavigationCatalog {order:number;id:string;name:string;path?:string;parent_id?:string|null;description?:string}
 export interface NavigationFilter {statuses?:readonly string[];is_deferred?:boolean;flagged?:boolean;project_id?:string|null;tag_id?:string;include_descendants?:boolean}
-export type NavigationPerspective={id:string;name:string;description?:string}&(
+export type NavigationPerspective={id:string;name:string;description?:string;view?:'timeline'}&(
  {definition_version:1;filter:PerspectiveFilter;query?:never}|{definition_version:2;query:PerspectiveQuery;filter?:never}
 );
+/** The saved instant a reading Timeline labels each match with: the leading date sort key, else the creation time. */
+export type TimelineDateField='due_at'|'defer_until'|'created_at'|'updated_at';
+const timelineDateFields:readonly TimelineDateField[]=['due_at','defer_until','created_at','updated_at'];
+/** A Timeline without an explicit date sort key reads by creation time; the result order itself is never re-sorted. */
+export function timelineDateField(saved:NavigationPerspective):TimelineDateField|null {
+ if(saved.view!=='timeline')return null;
+ if(saved.definition_version!==2)return 'created_at';
+ const first=saved.query.order_by?.[0]?.field;
+ return first&&(timelineDateFields as readonly string[]).includes(first)?first as TimelineDateField:'created_at';
+}
 export interface NavigationSnapshot {actions:NavigationAction[];projects?:NavigationCatalog[];tags?:NavigationCatalog[];perspectives?:NavigationPerspective[];list_scopes?:Record<string,string[]>;collaborations?:readonly {action_id:string|null}[]}
 /** Validate persisted Perspective variants before a UI snapshot can replace the confirmed state. */
 export function validPerspectiveSnapshot(value:unknown):boolean {
@@ -31,6 +41,7 @@ export function validPerspectiveSnapshot(value:unknown):boolean {
    const saved=value as Record<string,unknown>;
    if(typeof saved.id!=='string'||!saved.id||seen.has(saved.id)||typeof saved.name!=='string'||saved.description!==undefined&&typeof saved.description!=='string')return false;
    seen.add(saved.id);
+   if(saved.view!==undefined&&saved.view!=='timeline')return false;
    if(saved.definition_version===1){
     if(!Object.hasOwn(saved,'filter')||Object.hasOwn(saved,'query'))return false;
     const filter=perspectiveFilter(saved.filter);
@@ -102,7 +113,7 @@ export function createNavigationModel(){
    if(Object.hasOwn(filter,'flagged'))conditions.push('Flagged is '+String(filter.flagged));
    if(Object.hasOwn(filter,'project_id'))conditions.push('Project is '+classificationName(snapshot,'project_id',filter.project_id!)+(filter.project_id!==null&&filter.include_descendants?' (including descendants)':filter.project_id!==null?' (direct matches only)':''));
    if(Object.hasOwn(filter,'tag_id'))conditions.push('Tag is '+classificationName(snapshot,'tag_id',filter.tag_id!) +(filter.include_descendants?' (including descendants)':' (direct matches only)'));
-   return 'Conditions: '+(conditions.length?conditions.join('; '):'All actions')+'. Order: current Action tree order.';
+   return 'Conditions: '+(conditions.length?conditions.join('; '):'All actions')+'. Order: current Action tree order.'+(saved.view==='timeline'?' View: reading Timeline.':'');
   }
   const query=normalizePerspectiveQuery(saved.query),condition=query.where?conditionSummary(snapshot,query.where):'All actions';
   let order='current Action tree order';
@@ -114,7 +125,7 @@ export function createNavigationModel(){
     return label+' '+(key.direction==='asc'?'ascending':'descending')+nullable;
    }).join(' → ')+' → Action ID ascending (tie-breaker)':'Action ID ascending';
   }
-  return 'Conditions: '+condition+'. Order: '+order+'.';
+  return 'Conditions: '+condition+'. Order: '+order+'.'+(saved.view==='timeline'?' View: reading Timeline.':'');
  }
  function filterQuery(filter:NavigationFilter):PerspectiveQuery {
   const where:unknown[]=[];
@@ -132,13 +143,13 @@ export function createNavigationModel(){
   return matches;
  }
  function present(snapshot:NavigationSnapshot,selection:NavigationSelection){
-  const {view,classificationId,perspectiveId,includeDescendants,statuses}=selection;let heading=names[view]??'Search',summary='',description='',actions:NavigationAction[]=[],unavailable=false;
+  const {view,classificationId,perspectiveId,includeDescendants,statuses}=selection;let heading=names[view]??'Search',summary='',description='',actions:NavigationAction[]=[],unavailable=false,timeline:TimelineDateField|null=null;
   const catalog=view==='projects'?snapshot.projects??[]:snapshot.tags??[];const options=view==='projects'?[{id:'all',label:'All projects'},{id:'unassigned',label:'Unassigned'},...catalog.map(item=>({id:item.id,label:item.path??item.name}))]:view==='tags'?[{id:'all',label:'All tags'},{id:'untagged',label:'Untagged'},...catalog.map(item=>({id:item.id,label:item.path??item.name}))]:[];
   if(view==='search'){const matches=searchActions(snapshot.actions,selection.searchQuery);actions=filterActions({...snapshot,actions:matches},displayFilter(selection))??[];}
   else if(REVIEW_VIEWS.includes(view)){/* Review views present their own content, not an Action list. */}
   else if(view==='inbox'){const ids=new Set(snapshot.list_scopes?.inbox??[]);actions=snapshot.actions.filter(action=>ids.has(action.id));}
   else if(view==='history'){actions=historyNewestFirst(snapshot.actions.filter(a=>['completed','dropped'].includes(a.status)&&statuses.includes(a.status as NavigationStatus)));}
-  else if(view==='perspective'){const saved=snapshot.perspectives?.find(p=>p.id===perspectiveId);if(!saved){heading='Unavailable perspective';summary='This saved view is no longer available. Refresh to check its definition.';unavailable=true;}else{heading=saved.name;description=saved.description??'';const matching=evaluateSavedPerspective(snapshot,saved);if(matching===null){unavailable=true;summary='A referenced classification or definition is unavailable';}else{actions=matching;try{summary=savedPerspectiveSummary(snapshot,saved);}catch{unavailable=true;actions=[];summary='A referenced classification or definition is unavailable';}}}}
+  else if(view==='perspective'){const saved=snapshot.perspectives?.find(p=>p.id===perspectiveId);if(!saved){heading='Unavailable perspective';summary='This saved view is no longer available. Refresh to check its definition.';unavailable=true;}else{heading=saved.name;description=saved.description??'';const matching=evaluateSavedPerspective(snapshot,saved);if(matching===null){unavailable=true;summary='A referenced classification or definition is unavailable';}else{actions=matching;try{summary=savedPerspectiveSummary(snapshot,saved);timeline=timelineDateField(saved);}catch{unavailable=true;actions=[];summary='A referenced classification or definition is unavailable';}}}}
   else {
    const filter:NavigationFilter=displayFilter(selection);
    if(view==='flagged'){filter.flagged=true;}
@@ -150,7 +161,7 @@ export function createNavigationModel(){
    const matching=unavailable?null:filterActions(snapshot,filter);if(matching)actions=matching.filter(a=>view==='collaboration'?collaborating.has(a.id):view==='projects'&&classificationId==='all'?Boolean(a.project_id):view==='tags'&&classificationId==='all'?Boolean(a.tags?.length):view==='tags'&&classificationId==='untagged'?!a.tags?.length:true);
    if(unavailable)summary='This selection is no longer available';
   }
-  return {heading,summary,description,actions,options,unavailable};
+  return {heading,summary,description,actions,options,unavailable,timeline};
  }
  function creationContext(snapshot:NavigationSnapshot,selection:NavigationSelection,object?:{kind:string;id:string;catalogId?:string|null}|null){
   const payload:Record<string,unknown>={title:'',notes:'',project_id:null};

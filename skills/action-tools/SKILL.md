@@ -35,7 +35,7 @@ Actions have containment only. Order never blocks execution; flags are direct bo
 
 Use `open_actions` for the shared UI. Opening the UI or retrieving schemas does not itself save a change.
 
-Saved perspectives are versioned user-scoped definitions. Read the exact variant from `list_perspectives` or `query_perspective`; version 1 uses the legacy filter and version 2 uses a structured query with optional global ordering. The shared UI displays the definition summary but has no query editor. See [perspective operation details](references/operations.md#saved-perspectives) before creating or replacing one.
+Saved perspectives are versioned user-scoped definitions. Read the exact variant from `list_perspectives` or `query_perspective`; version 1 uses the legacy filter and version 2 uses a structured query with optional global ordering, whose keys apply in the written order. A perspective may also set `view` to `list` (the default Action List) or `timeline` (a reading Timeline of date, Title, full Notes and Tags in the saved order); omit it to keep the current view on edit. The shared UI displays the definition summary and renders the chosen view but has no query or view editor. See [perspective operation details](references/operations.md#saved-perspectives) before creating or replacing one.
 
 ## Use the shared UI context
 

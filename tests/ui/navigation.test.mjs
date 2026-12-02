@@ -97,3 +97,21 @@ test('the Collaboration view lists unfinished, nondeferred Actions that hold col
 test('the document title names the view and what waits on the person',()=>{
  assert.equal(documentTitle('Inbox',0),'Inbox');assert.equal(documentTitle('Collaboration',2),'(2) Collaboration');assert.equal(documentTitle('  ',0),'Actions');
 });
+
+test('the displayed perspective applies every order_by key in the saved order, including created_at desc then title asc',()=>{
+ const wire=response(fixture(),now),stamp=(row,created_at,title)=>({...row,created_at,title});
+ const older=wire.actions.find(row=>row.id===id(10)),zulu=wire.actions.find(row=>row.id===id(11)),alpha=wire.actions.find(row=>row.id===id(12));
+ const actions=[stamp(older,'2026-10-01T00:00:00.000Z','Beta digest'),stamp(zulu,'2026-10-02T00:00:00.000Z','Zulu digest'),stamp(alpha,'2026-10-02T00:00:00.000Z','Alpha digest')];
+ const composite={id:id(30),name:'Reading',view:'timeline',definition_version:2,query:{order_by:[{field:'created_at',direction:'desc'},{field:'title',direction:'asc'}]}};
+ const snapshot={...wire,actions,perspectives:[composite]};
+ const presented=model.present(snapshot,{...model.initial(),view:'perspective',perspectiveId:composite.id});
+ assert.deepEqual(ids(presented.actions),[alpha.id,zulu.id,older.id]);
+ assert.equal(presented.timeline,'created_at');
+ assert.match(presented.summary,/View: reading Timeline/);
+ const reversed={...composite,id:id(31),name:'By title',query:{order_by:[{field:'title',direction:'asc'},{field:'created_at',direction:'desc'}]}};
+ assert.deepEqual(ids(model.present({...snapshot,perspectives:[reversed]},{...model.initial(),view:'perspective',perspectiveId:reversed.id}).actions),[alpha.id,older.id,zulu.id]);
+ const plain={id:id(32),name:'Plain',definition_version:2,query:composite.query};
+ const listed=model.present({...snapshot,perspectives:[plain]},{...model.initial(),view:'perspective',perspectiveId:plain.id});
+ assert.equal(listed.timeline,null);assert.doesNotMatch(listed.summary,/View:/);
+ assert.deepEqual(ids(listed.actions),[alpha.id,zulu.id,older.id],'the list keeps the same saved order without becoming a Timeline');
+});

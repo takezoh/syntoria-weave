@@ -1,6 +1,8 @@
 import type {UiActionRecord,ProjectedActionRow,projectCatalogRow} from '../model/ui-projections';
 import type {DeepReadonly} from '../model/types';
 import type {OutlineEntry as ModelOutlineEntry} from '../model/catalog-tree';
+import {TimelineItem,type TimelineItemProps} from './timeline-item';
+import type {TimelineItemProjection} from '../model/timeline';
 
 export type ActionRecord=DeepReadonly<Pick<UiActionRecord,'id'|'title'|'status'|'parent_id'|'flagged'>>;
 export type ActionOutlineEntry=Extract<ModelOutlineEntry<ActionRecord>,{kind:'action'}>;
@@ -266,6 +268,11 @@ export interface OutlineListProps {
   readonly signatureFor: (entry: OutlineEntry) => string;
   readonly actionPropsFor: (entry: ActionOutlineEntry) => ActionRowProps;
   readonly catalogPropsFor: (entry: CatalogOutlineEntry) => CatalogRowProps;
+  /** Present for a reading Timeline: action entries render as reading items instead of Action rows. */
+  readonly timeline?: Readonly<{
+    readonly items: ReadonlyMap<string, TimelineItemProjection>;
+    readonly propsFor: (item: TimelineItemProjection, entry: ActionOutlineEntry) => TimelineItemProps;
+  }> | null;
   readonly now?: () => number;
   readonly recordRows?: (duration: number) => void;
 }
@@ -289,6 +296,7 @@ export function OutlineList(props: OutlineListProps): OutlineListResult {
     emptyRow: previousEmptyRow,
   } = props;
   container.setAttribute('role', tree ? 'tree' : 'list');
+  container.classList.toggle('timeline', Boolean(props.timeline));
   if (stable) return {rowNodes, rowSignatures, emptyRow: previousEmptyRow, changed: false};
   const nextRows = new Map<string, HTMLElement>();
   const nextSignatures = new Map<string, string>();
@@ -304,11 +312,16 @@ export function OutlineList(props: OutlineListProps): OutlineListResult {
       nextSignatures.set(entry.key, signature);
       continue;
     }
+    const reading = entry.kind === 'action' && props.timeline ? props.timeline : null;
     const next =
       entry.kind === 'action'
-        ? ActionRow(props.actionPropsFor(entry))
+        ? reading
+          ? TimelineItem(reading.propsFor(reading.items.get(entry.key)!, entry))
+          : ActionRow(props.actionPropsFor(entry))
         : CatalogRow(props.catalogPropsFor(entry));
-    const row = existing ? patchNode(existing, next) as HTMLElement : next;
+    // A Timeline item carries rich-text links whose listeners belong to the node that created them, so a changed
+    // item is replaced instead of diff-patched; an unchanged item is still reused by its signature above.
+    const row = existing ? (reading ? next : patchNode(existing, next) as HTMLElement) : next;
     desiredRows.push(row);
     nextRows.set(entry.key, row);
     nextSignatures.set(entry.key, signature);

@@ -1,6 +1,6 @@
 import type {OutlineEntry} from './catalog-tree';
 import {createCatalogTreeModel} from './catalog-tree';
-import type {NavigationSelection,NavigationSnapshot} from './navigation';
+import type {NavigationSelection,NavigationSnapshot,TimelineDateField} from './navigation';
 import {createNavigationModel} from './navigation';
 import type {Drafts} from './drafts';
 import type {UiActionRecord} from './ui-projections';
@@ -20,6 +20,8 @@ export interface OutlineProjection {
  readonly tree:boolean;
  readonly flat:boolean;
  readonly entries:readonly OutlineEntry<UiActionRecord>[];
+ /** The saved date field when the perspective renders a reading Timeline instead of Action rows. */
+ readonly timeline:TimelineDateField|null;
 }
 
 /** One readonly row projection feeds rendering, explicit selection and movement choices. */
@@ -40,7 +42,7 @@ export function createOutlineModel(navigation=createNavigationModel(),catalogTre
     const action=actionRows.get(reveal);if(action)entries.push({key:action.id,kind:'action',id:action.id,level:Math.min(3,input.depth?.(action.id)??0),label:action.title,parentKey:null,catalogId:null,expandable:false,action});
    }
   }
-  return {presentation,tree,flat,entries};
+  return {presentation,tree,flat,entries,timeline:presentation.timeline};
  }
  return {project};
 }

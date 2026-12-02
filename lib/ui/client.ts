@@ -8,6 +8,8 @@ import {createDateInputModel} from './model/date-input';
 import {createMovementModel} from './model/movement';
 import {createAutosaveModel} from './model/autosave';
 import {createRichTextModel} from './model/rich-text';
+import {createRichTextCache} from './model/rich-text';
+import {projectTimelineItem,timelineItemDate} from './model/timeline';
 import {createUiController} from './application/controller';
 import {createDiscardingEffects} from './effects/verification';
 import {mutationBlocked,hasUnsavedChanges,editorSelection} from './model/controls';
@@ -47,6 +49,7 @@ const model={
  transient:createTransientModel(),treeDrop:createTreeDropModel(),picker:createPickerModel(),
  catalogTree,catalogDrafts:createCatalogDraftModel(),dateInput:createDateInputModel(),outline:createOutlineModel(navigation,catalogTree),
  movement:createMovementModel(),autosave:createAutosaveModel(),richText:createRichTextModel(),createdActionId,displayTitle,formatTimestamp,navigation,
+ timeline:{projectTimelineItem,timelineItemDate},timelineText:createRichTextCache(),
  errorMessage,warningMessage,actionDepth,reviewChangeSummary,iconSvg,visibleActions,scopeTitle,mergeHostContext,
  editorSelection,acknowledgeDraft,draftPayload,mutationBlocked,hasUnsavedChanges,operationSucceeded,retainRequest,
  editDraft,discardDraft,mergeDrafts,
