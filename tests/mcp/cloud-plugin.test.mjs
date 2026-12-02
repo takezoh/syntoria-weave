@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {
@@ -24,6 +24,88 @@ const settings = Object.freeze({
   issuer: 'https://identity.example.test',
   resourceEndpoint: 'https://api.example.test/mcp',
   registeredPluginId: 'plugin_asdk_app-test-registered-001',
+});
+
+// The pnpm that runs these tests is not necessarily on PATH, and a fixed
+// filesystem path would describe neither this checkout nor the runner. Use the
+// pnpm that launched the tests when npm_execpath names it, and corepack
+// otherwise; a spawn error is reported as it is.
+const pnpmCommand = (env = process.env) => {
+  const execpath = env.npm_execpath;
+  const name = execpath ? basename(execpath).toLowerCase() : '';
+  if (/^pnpm(?:\.exe)?$/.test(name) || /^pnpm\.(?:c|m)?js$/.test(name)) {
+    return /\.(?:c|m)?js$/.test(name)
+      ? {command: process.execPath, args: [execpath]}
+      : {command: execpath, args: []};
+  }
+  return {command: 'corepack', args: ['pnpm']};
+};
+
+const commandLine = (command, args) => [command, ...args]
+  .map(part => (/\s/.test(part) ? JSON.stringify(part) : part))
+  .join(' ');
+
+// Runs a fixture package.json script through pnpm so that pnpm resolves the
+// script name and forwards the arguments. A spawn failure is reported with the
+// command and its error instead of a status of null.
+const runPnpm = (args, {cwd, env = process.env, spawn = spawnSync}) => {
+  const {command, args: prefix} = pnpmCommand(env);
+  const commandArgs = [...prefix, ...args];
+  const result = spawn(command, commandArgs, {cwd, env, encoding: 'utf8'});
+  if (!result.error) return result;
+  throw new Error(`Cannot launch pnpm: ${commandLine(command, commandArgs)}: ${result.error.code ?? 'unknown error'} ${result.error.message}`);
+};
+
+const PROBE_RUNTIME = `import {writeFileSync} from 'node:fs';
+writeFileSync(new URL('../probe-runtime.json', import.meta.url), JSON.stringify({
+  event: process.env.npm_lifecycle_event,
+  args: process.argv.slice(2),
+}));
+`;
+
+test('pnpm command comes from a pnpm npm_execpath, otherwise from corepack', () => {
+  assert.deepEqual(pnpmCommand({npm_execpath: '/synthetic/pnpm/11.25.0/bin/pnpm.mjs'}), {
+    command: process.execPath,
+    args: ['/synthetic/pnpm/11.25.0/bin/pnpm.mjs'],
+  });
+  assert.deepEqual(pnpmCommand({npm_execpath: '/synthetic/bin/pnpm.cjs'}), {
+    command: process.execPath,
+    args: ['/synthetic/bin/pnpm.cjs'],
+  });
+  assert.deepEqual(pnpmCommand({npm_execpath: '/synthetic/bin/pnpm'}), {
+    command: '/synthetic/bin/pnpm',
+    args: [],
+  });
+  assert.deepEqual(pnpmCommand({}), {command: 'corepack', args: ['pnpm']});
+  // The launcher is decided by its file name. An npm installed under a path that
+  // contains "pnpm" (pnpm env use) is not pnpm, and PATH is not a candidate.
+  assert.deepEqual(pnpmCommand({npm_execpath: '/home/u/.local/share/pnpm/nodejs/24/lib/node_modules/npm/bin/npm-cli.js'}), {
+    command: 'corepack',
+    args: ['pnpm'],
+  });
+});
+
+test('unlaunchable pnpm fails with the command and the spawn error', t => {
+  const root = mkdtempSync(join(tmpdir(), 'syntoria-weave-no-pnpm-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  assert.throws(
+    () => runPnpm(['render:plugin-config', '--issuer', settings.issuer], {cwd: root, env: {PATH: root}}),
+    error => {
+      assert.match(error.message, /ENOENT/);
+      assert.match(error.message, /corepack pnpm render:plugin-config --issuer https:\/\/identity\.example\.test/);
+      assert.doesNotMatch(error.message, /(?:^|\n)pnpm render:plugin-config/);
+      return true;
+    },
+  );
+  // A chosen pnpm that cannot be spawned is reported, not replaced by another one.
+  assert.throws(
+    () => runPnpm(['verify:plugin'], {cwd: root, env: {PATH: root, npm_execpath: '/missing/bin/pnpm'}}),
+    error => {
+      assert.match(error.message, /ENOENT/);
+      assert.match(error.message, /\/missing\/bin\/pnpm verify:plugin/);
+      return true;
+    },
+  );
 });
 
 test('personal plugin requires the Syntoria Weave registered app dependency', () => {
@@ -101,6 +183,7 @@ test('renderer and package CLIs build a noninstallable template and a configured
       'render:plugin-config': 'node scripts/render-plugin.mjs',
       'build:plugin': 'node scripts/build-plugin.mjs',
       'verify:plugin': 'node scripts/testing/verify-plugin-artifact.mjs',
+      'probe:runtime': 'node scripts/probe-runtime.mjs',
     },
   }));
   assert.equal(existsSync(join(root, 'skills/action-guide/SKILL.md')), true);
@@ -108,7 +191,17 @@ test('renderer and package CLIs build a noninstallable template and a configured
   mkdirSync(join(root, 'dist/spa'), {recursive: true});
   writeFileSync(join(root, 'dist/spa/workspace.html'), '<main>shared UI fixture</main>');
   const run = args => spawnSync(process.execPath, args, {cwd: root, encoding: 'utf8'});
-  const runPnpm = args => spawnSync('pnpm', args, {cwd: root, encoding: 'utf8'});
+  const runPnpmScript = args => runPnpm(args, {cwd: root});
+
+  // pnpm, not the test, must resolve the fixture's script names and forward the
+  // arguments, so observe pnpm's lifecycle environment from inside one of them.
+  writeFileSync(join(root, 'scripts/probe-runtime.mjs'), PROBE_RUNTIME);
+  const probe = runPnpmScript(['probe:runtime', '--flag', 'two words']);
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'probe-runtime.json'), 'utf8')), {
+    event: 'probe:runtime',
+    args: ['--flag', 'two words'],
+  });
 
   const missingSettings = run(['scripts/render-plugin.mjs']);
   assert.notEqual(missingSettings.status, 0);
@@ -130,7 +223,7 @@ test('renderer and package CLIs build a noninstallable template and a configured
     assert.equal(existsSync(join(packageRoot, forbidden)), false, `${forbidden} must not be packaged`);
   }
 
-  const rendered = runPnpm([
+  const rendered = runPnpmScript([
     'render:plugin-config',
     '--issuer', settings.issuer,
     '--resource-endpoint', settings.resourceEndpoint,
@@ -140,7 +233,7 @@ test('renderer and package CLIs build a noninstallable template and a configured
   const settingsPath = join(root, '.local/dist/action-tools/plugin-settings.json');
   const renderedSettings = JSON.parse(readFileSync(settingsPath, 'utf8'));
   assert.deepEqual(renderedSettings, settings);
-  const configuredBuild = runPnpm(['build:plugin', '--config', '.local/dist/action-tools/plugin-settings.json']);
+  const configuredBuild = runPnpmScript(['build:plugin', '--config', '.local/dist/action-tools/plugin-settings.json']);
   assert.equal(configuredBuild.status, 0, configuredBuild.stderr);
   assert.match(configuredBuild.stdout, /configured personal install root/);
   const configuredApp = JSON.parse(readFileSync(join(packageRoot, '.app.json'), 'utf8'));
@@ -150,7 +243,7 @@ test('renderer and package CLIs build a noninstallable template and a configured
   assert.equal(marketplace.plugins.length, 1);
   assert.equal(marketplace.plugins[0].source.path, './syntoria-weave');
   assert.equal(marketplace.plugins[0].name, 'syntoria-weave');
-  const verifiedConfiguredBuild = runPnpm(['verify:plugin']);
+  const verifiedConfiguredBuild = runPnpmScript(['verify:plugin']);
   assert.equal(verifiedConfiguredBuild.status, 0, verifiedConfiguredBuild.stderr);
   const artifactText = JSON.stringify(Object.fromEntries(
     ['artifact-manifest.json', '.agents/plugins/marketplace.json', 'syntoria-weave/.app.json', 'syntoria-weave/mcp.json', 'syntoria-weave/plugin.json']
@@ -158,7 +251,7 @@ test('renderer and package CLIs build a noninstallable template and a configured
   ));
   for (const value of [settings.issuer, settings.resourceEndpoint]) assert.equal(artifactText.includes(value), false);
 
-  const fixedClientRenderer = runPnpm([
+  const fixedClientRenderer = runPnpmScript([
     'render:plugin-config',
     '--issuer', settings.issuer,
     '--resource-endpoint', settings.resourceEndpoint,
