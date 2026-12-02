@@ -24,13 +24,15 @@ jobs:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
       - name: Prepare the pinned package manager
-        run: corepack pnpm --version
+        run: |
+          corepack enable
+          pnpm --version
       - name: Install the locked dependencies
-        run: corepack pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile
       - name: Lint, typecheck and test
-        run: corepack pnpm check
+        run: pnpm check
       - name: Build the Node service
-        run: corepack pnpm build
+        run: pnpm build
 
   container:
     runs-on: ubuntu-latest
