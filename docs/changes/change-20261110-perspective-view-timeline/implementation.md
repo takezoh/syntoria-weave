@@ -9,7 +9,7 @@ role: implementation
 
 ## Domain and request contract
 
-- `lib/data/types.ts` declares `PerspectiveView` and adds the optional `view:'timeline'` member to the perspective metadata, so the default list never needs a member.
+- `lib/data/types.ts` adds the optional `view:'timeline'` member to the perspective metadata, so the default list never needs a member.
 - `lib/domain/core.ts` adds `perspectiveView`, which accepts `list` and `timeline` and rejects anything else, normalizes `list` to no member, applies it in `perspective_add` and `perspective_edit` (view-only edits included, omission preserves, `list` clears), keeps the saved view across a definition replacement, and makes `validateGraph` reject a stored value outside the contract.
 - `lib/data/model/request.ts` validates `view` in `perspective_add` before any ID is generated and forwards it; `lib/domain/persisted-dto.ts` accepts the member from stored rows and receipts, treating an absent member and `NULL` as the default list.
 
