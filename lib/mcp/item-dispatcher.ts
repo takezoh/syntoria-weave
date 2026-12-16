@@ -1,4 +1,4 @@
-import { ActionError } from '../domain/core';
+import { ActionError } from '../domain/values';
 import {
   INVALID_PARAMS, INVALID_REQUEST, LEGACY_VERSIONS, METHOD_NOT_FOUND, SERVER_INFO_KEY,
   SUPPORTED_VERSIONS, negotiate, rpcError, type McpHeaders, type RequestId,
@@ -34,7 +34,7 @@ const change = {
     properties({ id: uuid, name: text, description: text, parent_id: nullableId, order: count }, 'put_tag', ['id']),
     properties({ item_id: uuid, tag_id: uuid, assigned: bool }, 'set_item_tag', ['item_id', 'tag_id', 'assigned']),
     properties({ id: uuid, name: text, description: text, type: { enum: ['action', 'project', null] },
-      filter: { type: 'object' }, query: { type: 'object' } }, 'put_perspective', ['id']),
+      query: { type: 'object' } }, 'put_perspective', ['id']),
   ],
 };
 const tools = [
@@ -42,16 +42,13 @@ const tools = [
     ...page, inbox: bool, snapshot_cursor: text,
   }),
   tool('list_item_thread', 'Read posts on an Item.', { ...page, item_id: uuid }, ['item_id']),
-  tool('get_legacy_collaboration', 'Read a preserved legacy proposal and its history.', {
-    id: uuid, before_revision: count, limit: { type: 'integer', minimum: 1, maximum: 20 },
-  }, ['id']),
   tool('list_item_perspectives', 'Read saved perspective definitions.', {}),
   tool('query_item_perspective', 'Evaluate a saved perspective at an optional explicit instant.', { id: uuid, at: text }, ['id']),
   tool('get_changes', 'Read committed Item operations after a snapshot or continuation cursor.', {
     cursor: text, limit: { type: 'integer', minimum: 1, maximum: 20 },
   }, ['cursor']),
   tool('get_item_operation', 'Look up the outcome of an operation after a lost response.', {
-    operation_id: uuid, legacy_canonical_payload: text,
+    operation_id: uuid,
   }, ['operation_id']),
   tool('apply_item_change', 'Apply one Item, Thread, tag or perspective change at the expected user revision.', { ...write, change },
     [...Object.keys(write), 'change'], false),

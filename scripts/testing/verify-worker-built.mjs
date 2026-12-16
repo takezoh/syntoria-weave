@@ -61,7 +61,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   const restoredDatabase = await mf.getD1Database('DATA', 'items-restored');
   const boundDatabase = await mf.getD1Database('DATA', 'items-bound');
   const d1Statements = (db, sql) => sql.split(';').map(line => line.trim()).filter(Boolean).map(line => db.prepare(line));
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql']) {
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql']) {
     const schema = await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8');
     for (const db of [database, restoredDatabase, boundDatabase]) await db.batch(d1Statements(db, schema));
   }

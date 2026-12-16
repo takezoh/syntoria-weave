@@ -1,7 +1,7 @@
 import type { JWTVerifyGetKey } from 'jose';
 import { bindItemStore, readItemAdmission } from '../../adapters/d1/item-store';
 import { createItemService, itemWriteTools } from '../../application/item-service';
-import { ActionError, exact, fail, object } from '../../domain/core';
+import { ActionError, exact, fail, object } from '../../domain/values';
 import { requireApprovedOrigin, readGuardedJson } from '../../http/request-guard';
 import { dispatchItemMcp } from '../../mcp/item-dispatcher';
 import { consumeItemEvents, enqueueItemEvents, type ItemEventEnv } from './events';

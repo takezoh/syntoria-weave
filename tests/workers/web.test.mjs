@@ -28,7 +28,7 @@ test('the Web relay retains a draft across refresh and retries an unknown outcom
     if (name === 'apply_item_change') {
       writes.push(args);
       if (writes.length === 1) throw new TypeError('Synthetic missing response');
-      reported = { ...item, notes: args.change.notes };
+      reported = { ...item, ...args.change };
       return response({ operation_id: args.operation_id, revision, undo_of: null, changes: [{ table: 'items', after: reported }] });
     }
     throw new Error('Unexpected call ' + name);
@@ -39,6 +39,7 @@ test('the Web relay retains a draft across refresh and retries an unknown outcom
   await nextTurn();
   const form = $('edit');
   form.elements.notes.value = 'Unpublished edit';
+  form.elements.type.value = 'project';
   revision = 2;
   $('refresh').click();
   await nextTurn();
@@ -46,6 +47,8 @@ test('the Web relay retains a draft across refresh and retries an unknown outcom
   form.dispatchEvent(new window.Event('submit', { cancelable: true }));
   await nextTurn();
   assert.equal(writes[0].expected_revision, 1);
+  assert.equal(writes[0].change.id, item.id);
+  assert.equal(writes[0].change.type, 'project');
   assert.equal(form.elements.notes.value, 'Unpublished edit');
   assert.equal($('retry').hidden, false);
   $('retry').click();
@@ -53,4 +56,6 @@ test('the Web relay retains a draft across refresh and retries an unknown outcom
   assert.deepEqual(writes[1], writes[0]);
   assert.equal($('retry').hidden, true);
   assert.equal($('undo').hidden, false);
+  assert.equal($('items').children.length, 1);
+  assert.match($('items').textContent, /project/);
 });

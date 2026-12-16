@@ -2,9 +2,9 @@ import type {
   ItemAdmission, ItemCommit, ItemHead, StoredItemReceipt, UserItemStore,
 } from '../../application/item-ports';
 import { itemDeltaKey } from '../../data/model/item-history';
-import type { Collaboration, Item, ItemDelta, ItemPerspective, ItemReceipt, ItemTagAssignment, ItemThreadPost, Tag } from '../../data/types';
+import type { Item, ItemDelta, ItemPerspective, ItemReceipt, ItemTagAssignment, ItemThreadPost, Tag } from '../../data/types';
 import { MAX_ITEM_COLLECTION_BYTES, MAX_ITEM_ROWS } from '../../domain/item-budget';
-import { fail } from '../../domain/core';
+import { fail } from '../../domain/values';
 
 type AdmissionRow = {
   user_id: string;
@@ -155,19 +155,13 @@ export function bindItemStore(db: D1Database, admission: ItemAdmission, expires:
     },
     async thread(item, after, limit) {
       const session = primary();
-      const [existing, rows, legacy] = await scopedRead(session, [
+      const [existing, rows] = await scopedRead(session, [
         session.prepare('SELECT 1 FROM items WHERE user_id=? AND id=?').bind(user, item),
         session.prepare('SELECT body FROM thread_posts WHERE user_id=? AND item_id=? AND id>? ORDER BY id LIMIT ?')
           .bind(user, item, after, limit),
-        session.prepare(`SELECT r.body FROM legacy_collaboration_links l JOIN legacy_records r
-          ON r.user_id=l.user_id AND r.source_table='state.collaborations' AND r.source_key=l.collaboration_id
-          WHERE l.user_id=? AND l.legacy_item_id=? ORDER BY l.collaboration_id LIMIT 4`).bind(user, item),
       ]);
       if (!existing.length) fail('not_found', 'Item does not exist.', 404);
-      return {
-        posts: bodies<ItemThreadPost>(rows),
-        legacy_collaborations: bodies<{ body: string }>(legacy).map(row => JSON.parse(row.body) as Collaboration),
-      };
+      return bodies<ItemThreadPost>(rows);
     },
     async perspectives() {
       const session = primary();
@@ -209,49 +203,20 @@ export function bindItemStore(db: D1Database, admission: ItemAdmission, expires:
       ]);
       return rows.length ? decodeReceipt(rows[0]) : null;
     },
-    async legacyUndo(operation) {
+    async importedOperation(operation) {
       const session = primary();
       const [rows] = await scopedRead<{ disposition: string; body: string | null }>(session, [
         session.prepare('SELECT disposition, body FROM legacy_undo_candidates WHERE user_id=? AND operation_id=?').bind(user, operation),
       ]);
       return rows.length ? { disposition: rows[0].disposition, plan: rows[0].body === null ? null : JSON.parse(rows[0].body) } : null;
     },
-    async legacyCollaboration(id, beforeRevision, limit) {
-      const session = primary();
-      const [record, history] = await scopedRead(session, [
-        session.prepare(`SELECT body FROM legacy_records WHERE user_id=? AND source_table='state.collaborations' AND source_key=?`)
-          .bind(user, id),
-        session.prepare(`SELECT body FROM legacy_records WHERE user_id=? AND source_table='state.collaboration_history'
-          AND json_extract(body, '$.collaboration_id')=? AND CAST(json_extract(body, '$.revision') AS INTEGER) < ?
-          ORDER BY CAST(json_extract(body, '$.revision') AS INTEGER) DESC LIMIT ?`)
-          .bind(user, id, beforeRevision ?? Number.MAX_SAFE_INTEGER, limit),
-      ]);
-      if (!record.length) return null;
-      return {
-        record: JSON.parse(bodies<{ body: string }>(record)[0].body) as Collaboration,
-        history: bodies<{ operation_id: string; revision: string; command: string; actor: string; body: string }>(history).map(row => ({
-          operation_id: row.operation_id, revision: Number(row.revision), command: row.command,
-          actor: JSON.parse(row.actor), record: JSON.parse(row.body),
-        })),
-      };
-    },
-    async legacyLink(item, blockingOnly) {
+    async hasImportedItemRestriction(item, conversion) {
       const session = primary();
       const [rows] = await scopedRead(session, [
         session.prepare(`SELECT 1 FROM legacy_collaboration_links WHERE user_id=? AND legacy_item_id=?
-          AND (?=0 OR blocks_conversion=1) LIMIT 1`).bind(user, item, Number(blockingOnly)),
+          AND (?=0 OR blocks_conversion=1) LIMIT 1`).bind(user, item, Number(conversion)),
       ]);
       return rows.length > 0;
-    },
-    async legacyReceipt(operation) {
-      const session = primary();
-      const [rows] = await scopedRead<BodyRow>(session, [
-        session.prepare(`SELECT body FROM legacy_records WHERE user_id=? AND source_key=?
-          AND source_table IN ('state.operations','state.collaboration_history') ORDER BY source_table DESC LIMIT 1`).bind(user, operation),
-      ]);
-      if (!rows.length) return null;
-      const row = JSON.parse(rows[0].body);
-      return { payload: row.canonical_payload, result: JSON.parse(row.result) };
     },
     async history(after, through, limit, cutoff) {
       const session = primary();

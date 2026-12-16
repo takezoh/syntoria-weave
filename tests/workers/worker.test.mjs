@@ -17,7 +17,7 @@ const operation = '22222222-2222-4222-8222-222222222222';
 async function fixture(t, options = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql'])
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql'])
     sqlite.exec(readFileSync(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   sqlite.exec(`
     INSERT INTO user_heads VALUES ('owner-a', 0, 'epoch-a'), ('owner-b', 0, 'epoch-b');
@@ -256,9 +256,20 @@ test('a read-only Bot reloads a saved cursor, applies feed changes, and resnapsh
     change: { kind: 'put_item', id: item, title: 'Observed' } });
   assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 1);
   assert.equal(JSON.parse(db.prepare('SELECT body FROM observed_items').get().body).title, 'Observed');
+  const conversion = await write('apply_item_change', {
+    schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 1,
+    change: { kind: 'put_item', id: item, type: 'project', project_order: 5 },
+  });
+  assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 2);
+  const observed = () => db.prepare('SELECT id, body FROM observed_items').all();
+  assert.deepEqual(observed().map(row => [row.id, JSON.parse(row.body).type]), [[item, 'project']]);
+  await write('undo_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 2,
+    undo_of: conversion.operation_id });
+  assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 3);
+  assert.deepEqual(observed().map(row => [row.id, JSON.parse(row.body).type]), [[item, 'action']]);
   const before = createItemBotStore(db).checkpoint();
   sqlite.exec("UPDATE user_heads SET epoch='restored' WHERE user_id='owner-a'");
-  assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 1);
+  assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 3);
   assert.notEqual(createItemBotStore(db).checkpoint().cursor, before.cursor);
   assert.equal((await (await rpc('apply_item_change', {})).json()).result.structuredContent.error.code, 'insufficient_scope');
 });

@@ -1,5 +1,5 @@
 import type { ItemDelta, ItemSnapshot } from '../data/types';
-import { fail } from './core';
+import { fail } from './values';
 
 export const MAX_ITEM_ROWS = 2_000;
 export const MAX_ITEM_COLLECTION_BYTES = 4_000_000;

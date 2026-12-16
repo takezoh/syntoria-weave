@@ -10,7 +10,7 @@ import { createPostgresActionStore, cursorScope } from '../../lib/adapters/postg
 import { issuePrincipal } from '../../lib/server/node/principal.ts';
 import { postgresFixture } from '../helpers/postgres.mjs';
 import { captureLegacyMigrationSource } from '../../scripts/legacy-operational-inventory.mjs';
-import { compareCutover, compareRecovery, createBackup, readTables, restoreBackup, stageCutover, writeTables } from '../../scripts/cloudflare-transfer.mjs';
+import { compareCutover, compareRecovery, createBackup, inspectLegacyRecord, readTables, restoreBackup, stageCutover, writeTables } from '../../scripts/cloudflare-transfer.mjs';
 import { releaseFences } from '../../scripts/cloudflare-reconcile.mjs';
 
 const at = '2026-12-16T09:00:00.000Z';
@@ -71,7 +71,7 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
 
   const candidate = new DatabaseSync(':memory:');
   t.after(() => candidate.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql']) {
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql']) {
     candidate.exec(await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   }
   writeTables(candidate, stage.tables);
@@ -100,11 +100,11 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
     return (await res.json()).result.structuredContent;
   };
   const thread = await rpc('list_item_thread', { item_id: item });
-  assert.deepEqual(thread.posts, []);
-  assert.deepEqual(thread.legacy_collaborations[0].proposal, proposal);
-  const archived = await rpc('get_legacy_collaboration', { id: thread.legacy_collaborations[0].id });
+  assert.deepEqual(thread, { posts: [], next_id: null });
+  const archived = inspectLegacyRecord(backup, { user, collaboration: stage.tables.legacy_collaboration_links[0].collaboration_id });
+  assert.deepEqual(JSON.parse(archived.record.body).proposal, proposal);
   assert.equal(archived.history.length, 1);
-  assert.equal(archived.history[0].record.decision, 'pending');
+  assert.equal(JSON.parse(archived.history[0].body).decision, 'pending');
   const undoArgs = { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 3, undo_of: edit };
   assert.equal((await rpc('undo_item_change', undoArgs)).error.code, 'cutover_blocked');
   const afterApproval = approved.migration_fences[0];
@@ -118,7 +118,16 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   assert.deepEqual(await rpc('undo_item_change', undoArgs), reverted);
   assert.equal((await rpc('undo_item_change', { ...undoArgs, operation_id: crypto.randomUUID(), expected_revision: 4 })).error.code, 'not_undoable');
   const oldInputs = source.transfer.tables['state.operations'].find(row => row.operation_id === edit).canonical_payload;
-  assert.equal((await rpc('get_item_operation', { operation_id: edit, legacy_canonical_payload: oldInputs })).migration_undo_disposition, 'convertible');
+  assert.deepEqual(await rpc('get_item_operation', { operation_id: edit }), { status: 'imported' });
+  assert.equal(inspectLegacyRecord(backup, { user, operation: edit, canonicalPayload: oldInputs }).migration_undo_disposition, 'convertible');
+  assert.throws(() => inspectLegacyRecord(backup, { user, operation: edit, canonicalPayload: 'different' }), /legacy_receipt_payload_mismatch/);
+  assert.equal((await rpc('apply_item_change', { schemaVersion: 2, operation_id: edit, expected_revision: 4,
+    change: { kind: 'put_item', id: item, title: 'Duplicate old operation' } })).error.code, 'legacy_operation_id');
+
+  const missingReservation = { ...backup.data.tables, legacy_undo_candidates: backup.data.tables.legacy_undo_candidates
+    .filter(row => row.operation_id !== edit) };
+  assert(compareCutover(source, createBackup(missingReservation), at).findings.some(row =>
+    row.code === 'target_table_mismatch' && row.key === 'legacy_undo_candidates'));
 
   const wrongSource = structuredClone(source);
   wrongSource.inventory.tables['state.webhook_deliveries'] = [];

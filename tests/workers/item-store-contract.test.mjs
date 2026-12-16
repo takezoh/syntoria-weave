@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { bindItemStore } from '../../lib/adapters/d1/item-store.ts';
+import { createItemService } from '../../lib/application/item-service.ts';
+import { createFakeItemStore } from '../helpers/fake-item-store.mjs';
+import { sqliteBinding } from '../helpers/item-sqlite.mjs';
+
+const now = '2026-01-01T00:00:00.000Z';
+const actor = { id: 'editor', kind: 'user' };
+const admission = { user: 'owner', issuer: 'https://access.example.test', subject: 'test-user', actor, channel: 'web', version: 1, canWrite: true };
+const key = number => number.toString().padStart(8, '0') + '-0000-4000-8000-000000000000';
+
+function d1Fixture(t) {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  const dir = new URL('../../db/d1/migrations/', import.meta.url);
+  for (const name of readdirSync(dir).filter(name => name.endsWith('.sql')).sort())
+    sqlite.exec(readFileSync(new URL(name, dir), 'utf8'));
+  sqlite.exec("INSERT INTO user_heads VALUES ('owner', 0, 'test-epoch')");
+  sqlite.prepare('INSERT INTO admissions VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1)')
+    .run(admission.issuer, admission.subject, admission.channel, admission.user, actor.id, actor.kind);
+  const db = sqliteBinding(sqlite);
+  const store = bindItemStore(db, admission, Number.MAX_SAFE_INTEGER);
+  const commit = store.commit;
+  let lost = false;
+  return {
+    store: { ...store, async commit(input) {
+      try { await commit(input); }
+      finally { sqlite.exec('DROP TRIGGER IF EXISTS synthetic_rollback'); }
+      if (lost) {
+        lost = false;
+        throw new Error('Synthetic lost commit response.');
+      }
+    } },
+    rollbackNext() {
+      sqlite.exec(`CREATE TRIGGER synthetic_rollback BEFORE INSERT ON item_outbox
+        BEGIN SELECT RAISE(ABORT, 'synthetic failure while inserting outbox'); END`);
+    },
+    loseNextResponse() { lost = true; },
+    events() { return sqlite.prepare('SELECT revision FROM item_outbox ORDER BY revision').all().map(row => row.revision); },
+  };
+}
+
+function fixture(t, create) {
+  const result = create(t);
+  const invoke = createItemService({
+    store: result.store, admission, now: () => now, writeEnabled: true,
+    changeScope: async epoch => createHash('sha256').update(epoch).digest('base64url'), accountScope: async () => 'owner',
+  });
+  const apply = (op, revision, change) => ({
+    schemaVersion: 2, operation_id: key(op), expected_revision: revision, change,
+  });
+  const write = (op, revision, change) => invoke('apply_item_change', apply(op, revision, change));
+  const undo = (op, revision, target) => invoke('undo_item_change', {
+    schemaVersion: 2, operation_id: key(op), expected_revision: revision, undo_of: key(target),
+  });
+  return { ...result, invoke, write, undo };
+}
+
+for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 Item adapter on SQLite', d1Fixture]]) {
+  test(adapter + ' shares one identity across conversion, Thread, tags, Undo and feed', async t => {
+    const { invoke, write, undo, events } = fixture(t, create);
+    const initial = await invoke('list_items', {});
+    await write(10, 0, { kind: 'put_item', id: key(1), title: 'Scope', type: 'project', project_order: 7 });
+    await write(11, 1, { kind: 'put_item', id: key(2), title: 'Member', project_id: key(1), parent_id: key(1) });
+    await write(12, 2, { kind: 'post_thread', id: key(3), item_id: key(1), text: 'Decision' });
+    await write(13, 3, { kind: 'put_tag', id: key(4), name: 'Context' });
+    await write(14, 4, { kind: 'set_item_tag', item_id: key(1), tag_id: key(4), assigned: true });
+    const change = { kind: 'put_item', id: key(1), type: 'action' };
+    const converted = await write(15, 5, change);
+    await undo(16, 6, 15);
+    assert.deepEqual(await write(15, 5, change), converted);
+    const final = await invoke('list_items', {});
+    assert.deepEqual(final.items.map(row => [row.id, row.type, row.parent_id, row.project_id]), [
+      [key(1), 'project', null, null], [key(2), 'action', key(1), key(1)],
+    ]);
+    assert.equal(final.items[0].project_order, 7);
+    assert.deepEqual((await invoke('list_item_thread', { item_id: key(1) })).posts.map(post => post.text), ['Decision']);
+    assert.deepEqual((await invoke('get_changes', { cursor: initial.change_cursor })).changes.map(row => row.revision), [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(events(), [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual((await invoke('list_items', { inbox: true })).items, []);
+  });
+
+  test(adapter + ' rejects invalid input and stale revision without writes, and picks one concurrent winner', async t => {
+    const { invoke, write, events } = fixture(t, create);
+    const change = { kind: 'put_item', id: key(1), title: 'Candidate' };
+    await assert.rejects(write(10, 0, { ...change, project_id: key(1) }), { code: 'cycle' });
+    await assert.rejects(write(10, 1, change), { code: 'revision_conflict' });
+    assert.deepEqual(await invoke('get_item_operation', { operation_id: key(10) }), { status: 'unknown' });
+    assert.deepEqual(events(), []);
+    const results = await Promise.allSettled([write(10, 0, change), write(11, 0, { ...change, title: 'Other' })]);
+    assert.equal(results.filter(row => row.status === 'fulfilled').length, 1);
+    assert.equal(results.find(row => row.status === 'rejected').reason.code, 'revision_conflict');
+    assert.equal((await invoke('list_items', {})).items.length, 1);
+    assert.deepEqual(events(), [1]);
+  });
+
+  test(adapter + ' rolls back and retries an exact request, and resolves a lost committed response', async t => {
+    const { invoke, write, rollbackNext, loseNextResponse, events } = fixture(t, create);
+    const change = { kind: 'put_item', id: key(1), title: 'Candidate' };
+    rollbackNext();
+    await assert.rejects(write(10, 0, change), { code: 'outcome_unknown' });
+    assert.equal((await invoke('list_items', {})).revision, 0);
+    assert.deepEqual(await invoke('get_item_operation', { operation_id: key(10) }), { status: 'unknown' });
+    assert.deepEqual(events(), []);
+    loseNextResponse();
+    const first = await write(10, 0, change);
+    assert.deepEqual(await write(10, 0, change), first);
+    await assert.rejects(write(10, 0, { ...change, title: 'Changed input' }), { code: 'operation_id_reused' });
+    assert.deepEqual(events(), [1]);
+  });
+}

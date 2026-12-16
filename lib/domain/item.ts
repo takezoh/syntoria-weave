@@ -1,14 +1,15 @@
 import type {
-  ActionStatus, Item, ItemActor, ItemDelta, ItemPerspective, ItemSnapshot,
-  ItemThreadPost, ItemType, Perspective, PerspectiveFilter, Tag,
+  ItemStatus, Item, ItemActor, ItemDelta, ItemPerspective, ItemSnapshot,
+  ItemThreadPost, ItemType, Perspective, Tag,
 } from '../data/types';
 import {
-  actionOrder, actionTitle, booleanFlag, canonical, catalogName, dateDefer, description,
-  exact, fail, id, instant, object, orderedActions, perspectiveFilter, zone,
-} from './core';
+  actionOrder, booleanFlag, canonical, catalogName, dateDefer, description,
+  exact, fail, id, instant, object, zone,
+} from './values';
 import {
-  evaluatePerspectiveQuery, normalizePerspectiveQuery, validatePerspectiveQueryReferences, type PerspectiveQueryCatalog,
-} from './perspective-query';
+  evaluatePerspectiveQuery, indexTags, normalizePerspectiveQuery, queryFromFilter, validatePerspectiveQueryReferences,
+} from './query';
+import { orderByContainment } from './order';
 
 export type ItemTransitionContext = Readonly<{ revision: number; now: string; actor: ItemActor }>;
 
@@ -17,7 +18,7 @@ export function itemType(value: unknown): ItemType {
   return value;
 }
 
-function status(value: unknown): ActionStatus {
+function status(value: unknown): ItemStatus {
   if (value === 'active' || value === 'on-hold' || value === 'completed' || value === 'dropped') return value;
   return fail('invalid_input', 'Invalid Item status.');
 }
@@ -67,7 +68,7 @@ export function validateItemGraph(items: readonly Item[]) {
   if (ready.length !== items.length) fail('cycle', 'Parent and membership links form a cycle.');
 }
 
-export function unfinished(value: ActionStatus) {
+export function unfinished(value: ItemStatus) {
   return value === 'active' || value === 'on-hold';
 }
 
@@ -86,7 +87,7 @@ function putItem(snapshot: ItemSnapshot, input: Record<string, unknown>, context
   const type = supplied(input, 'type', itemType, before?.type ?? 'action');
   const parent = supplied(input, 'parent_id', nullableId, before?.parent_id ?? null);
   const project = supplied(input, 'project_id', nullableId, before?.project_id ?? null);
-  const title = supplied(input, 'title', type === 'project' ? catalogName : actionTitle, before?.title ?? '');
+  const title = supplied(input, 'title', catalogName, before?.title ?? '');
   if (!title || (type === 'project' && catalogName(title) !== title)) fail('invalid_input', 'A valid title is required.');
   if (Object.hasOwn(input, 'defer_date') !== Object.hasOwn(input, 'timezone')
       || (Object.hasOwn(input, 'defer_date') && Object.hasOwn(input, 'defer_until')))
@@ -94,22 +95,22 @@ function putItem(snapshot: ItemSnapshot, input: Record<string, unknown>, context
   const defer = Object.hasOwn(input, 'defer_date')
     ? dateDefer(input.defer_date, zone(input.timezone))
     : supplied(input, 'defer_until', instant, before?.defer_until ?? null);
-  const previousOrder = before && before.parent_id === parent && (parent !== null || before.project_id === project)
-    ? before.order
+  const order = Object.hasOwn(input, 'order') ? actionOrder(input.order)
+    : before && before.parent_id === parent && (parent !== null || before.project_id === project) ? before.order
     : siblingOrder(snapshot.items.filter(row => row.type === 'action' && (parent !== null || row.project_id === project)), key, parent, row => row.order);
-  const projectOrder = before?.project_order ?? (type === 'project'
-    ? siblingOrder(snapshot.items.filter(row => row.type === 'project'), key, parent, row => row.project_order ?? 0)
-    : null);
+  const projectOrder = supplied(input, 'project_order', actionOrder, before?.project_order ?? null);
+  const placement = type === 'project' ? { type, project_order: projectOrder
+    ?? siblingOrder(snapshot.items.filter(row => row.type === 'project'), key, parent, row => row.project_order) } as const
+    : { type, project_order: projectOrder } as const;
   const after: Item = {
-    id: key, type, title, parent_id: parent, project_id: project,
+    id: key, ...placement, title, parent_id: parent, project_id: project,
     status: supplied(input, 'status', status, before?.status ?? 'active'),
     due_at: supplied(input, 'due_at', instant, before?.due_at ?? null),
     defer_until: defer,
     notes: supplied(input, 'notes', description, before?.notes ?? ''),
     metadata: supplied(input, 'metadata', description, before?.metadata ?? ''),
     description: supplied(input, 'description', description, before?.description ?? ''),
-    order: supplied(input, 'order', actionOrder, previousOrder),
-    project_order: supplied(input, 'project_order', actionOrder, projectOrder),
+    order,
     flagged: supplied(input, 'flagged', booleanFlag, before?.flagged ?? false),
     revision: context.revision,
     created_at: before?.created_at ?? context.now,
@@ -166,8 +167,8 @@ function putTag(snapshot: ItemSnapshot, input: Record<string, unknown>, context:
   if (!name) fail('invalid_input', 'A valid tag name is required.');
   const after: Tag = {
     id: key, parent_id: parent, name, description: supplied(input, 'description', description, before?.description ?? ''),
-    order: supplied(input, 'order', actionOrder, before && before.parent_id === parent ? before.order
-      : siblingOrder(snapshot.tags, key, parent, row => row.order)),
+    order: Object.hasOwn(input, 'order') ? actionOrder(input.order)
+      : before && before.parent_id === parent ? before.order : siblingOrder(snapshot.tags, key, parent, row => row.order),
     revision: context.revision, created_at: before?.created_at ?? context.now, updated_at: context.now,
   };
   return [{ table: 'tags', before, after }];
@@ -187,7 +188,7 @@ function setTag(snapshot: ItemSnapshot, input: Record<string, unknown>, context:
 }
 
 function putPerspective(snapshot: ItemSnapshot, input: Record<string, unknown>, context: ItemTransitionContext): readonly ItemDelta[] {
-  exact(input, ['kind', 'id', 'name', 'description', 'type', 'filter', 'query']);
+  exact(input, ['kind', 'id', 'name', 'description', 'type', 'query']);
   const key = id(input.id);
   const before = snapshot.perspectives.find(row => row.definition.id === key) ?? null;
   const name = supplied(input, 'name', catalogName, before?.definition.name ?? '');
@@ -196,33 +197,14 @@ function putPerspective(snapshot: ItemSnapshot, input: Record<string, unknown>, 
     id: key, name, description: supplied(input, 'description', description, before?.definition.description ?? ''),
     revision: context.revision, created_at: before?.definition.created_at ?? context.now, updated_at: context.now,
   };
-  const hasFilter = Object.hasOwn(input, 'filter');
-  const hasQuery = Object.hasOwn(input, 'query');
-  if ((hasFilter && hasQuery) || (hasFilter && before?.definition.definition_version === 2))
-    fail('invalid_input', 'Provide a single supported perspective definition.');
-  const definition: Perspective = hasFilter ? { ...base, definition_version: 1, filter: perspectiveFilter(input.filter) }
-    : hasQuery || !before ? { ...base, definition_version: 2, query: normalizePerspectiveQuery(input.query ?? {}) }
-    : { ...before.definition, ...base };
+  const query = supplied(input, 'query', normalizePerspectiveQuery, before ? perspectiveQuery(before.definition) : {});
+  const definition: Perspective = { ...base, definition_version: 2, query };
   const after = { definition, type: supplied(input, 'type', value => value === null ? null : itemType(value), before?.type ?? null) };
   return [{ table: 'perspectives', before, after }];
 }
 
-function catalog(snapshot: ItemSnapshot): PerspectiveQueryCatalog {
-  return {
-    projects: snapshot.items.map(item => ({
-      id: item.id, parent_id: item.parent_id, order: item.project_order ?? item.order, name: item.title,
-      description: item.description, revision: item.revision, created_at: item.created_at, updated_at: item.updated_at,
-    })),
-    tags: snapshot.tags,
-    action_tags: snapshot.assignments.map(row => ({ action_id: row.item_id, tag_id: row.tag_id, revision: row.revision })),
-  };
-}
-
-function validateFilter(snapshot: PerspectiveQueryCatalog, filter: PerspectiveFilter) {
-  if (filter.project_id && !snapshot.projects.some(row => row.id === filter.project_id))
-    fail('not_found', 'Perspective membership Item does not exist.', 404);
-  if (filter.tag_id && !snapshot.tags.some(row => row.id === filter.tag_id))
-    fail('not_found', 'Perspective tag does not exist.', 404);
+function perspectiveQuery(definition: Perspective) {
+  return definition.definition_version === 2 ? definition.query : queryFromFilter(definition.filter);
 }
 
 export function validateItemSnapshot(snapshot: ItemSnapshot) {
@@ -255,11 +237,8 @@ export function validateItemSnapshot(snapshot: ItemSnapshot) {
     if (!items.has(row.item_id) || (row.reply_to !== null && !posts.has(row.item_id + ':' + row.reply_to)))
       fail('invalid_graph', 'A Thread still refers to the removed record.');
   }
-  const refs = catalog(snapshot);
-  for (const view of snapshot.perspectives) {
-    if (view.definition.definition_version === 1) validateFilter(refs, view.definition.filter);
-    else validatePerspectiveQueryReferences(refs, view.definition.query);
-  }
+  const refs = { memberships: snapshot.items, tags: snapshot.tags };
+  for (const view of snapshot.perspectives) validatePerspectiveQueryReferences(refs, perspectiveQuery(view.definition));
 }
 
 function mutate<T>(rows: readonly T[], change: { before: T | null; after: T | null }, key: (row: T) => string) {
@@ -334,6 +313,10 @@ export function planItemUndo(snapshot: ItemSnapshot, original: readonly ItemDelt
   return validateChanges(snapshot, changes);
 }
 
+function itemRank(item: Item) {
+  return item.type === 'project' ? item.project_order : item.order;
+}
+
 export function evaluateItemPerspective(snapshot: ItemSnapshot, perspective: ItemPerspective, now: string) {
   const byId = new Map(snapshot.items.map(row => [row.id, row]));
   const deferred = new Map<string, boolean>();
@@ -351,27 +334,8 @@ export function evaluateItemPerspective(snapshot: ItemSnapshot, perspective: Ite
     }
     return hidden;
   }
-  const rows = orderedActions({ actions: snapshot.items }).filter(row => perspective.type === null || row.type === perspective.type)
+  const rows = orderByContainment(snapshot.items, itemRank).filter(row => perspective.type === null || row.type === perspective.type)
     .map(row => ({ ...row, is_deferred: isDeferred(row) }));
-  const refs = catalog(snapshot);
-  if (perspective.definition.definition_version === 2)
-    return evaluatePerspectiveQuery(refs, rows, perspective.definition.query);
-  const filter = perspective.definition.filter;
-  validateFilter(refs, filter);
-  const descendants = (root: string | null | undefined, nodes: readonly { id: string; parent_id: string | null }[]) => {
-    if (!root) return new Set<string>();
-    const found = new Set([root]);
-    if (filter.include_descendants) for (const parent of found)
-      for (const node of nodes) if (node.parent_id === parent) found.add(node.id);
-    return found;
-  };
-  const projects = descendants(filter.project_id, refs.projects);
-  const tags = descendants(filter.tag_id, refs.tags);
-  const tagged = new Set(snapshot.assignments.filter(row => tags.has(row.tag_id)).map(row => row.item_id));
-  return rows.filter(row =>
-    (filter.statuses === undefined || filter.statuses.includes(row.status))
-    && (filter.is_deferred === undefined || filter.is_deferred === row.is_deferred)
-    && (filter.flagged === undefined || filter.flagged === row.flagged)
-    && (filter.project_id === undefined || (row.project_id === null ? filter.project_id === null : projects.has(row.project_id)))
-    && (filter.tag_id === undefined || tagged.has(row.id)));
+  const refs = { memberships: snapshot.items, tags: snapshot.tags, tagsByItem: indexTags(snapshot.assignments, row => row.item_id) };
+  return evaluatePerspectiveQuery(refs, rows, perspectiveQuery(perspective.definition), itemRank);
 }

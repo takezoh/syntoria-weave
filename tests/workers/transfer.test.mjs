@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,6 +55,9 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   const converted = convertLegacy(data, manifest(data), { epoch: 'import', at });
   assert.equal(converted.tables.user_heads[0].revision, 4);
   assert.deepEqual(converted.tables.perspectives.map(row => JSON.parse(row.body).type), ['action', 'action']);
+  assert.deepEqual(converted.tables.perspectives.map(row => JSON.parse(row.body).definition.definition_version), [2, 2]);
+  assert.deepEqual(JSON.parse(converted.tables.perspectives.find(row => row.id === view).body).definition.query,
+    { where: { and: [{ field: 'project_id', op: 'eq', value: project, include_descendants: false }] } });
   assert.equal(converted.tables.legacy_records.length, Object.values(manifest(data).counts).reduce((sum, count) => sum + count, 0));
   const action = JSON.parse(converted.tables.items.find(row => row.id === item).body);
   assert.equal(action.notes, exactNotes);
@@ -93,7 +97,7 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   await run('sql', backup, sql);
   const staged = new DatabaseSync(':memory:');
   t.after(() => staged.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql'])
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql'])
     staged.exec(await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   staged.exec('BEGIN');
   staged.exec(await readFile(sql, 'utf8'));
@@ -114,4 +118,25 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   assert.equal(result.prepare('SELECT COUNT(*) AS count FROM legacy_records').get().count, audit.counts.legacy_records);
   assert.equal(JSON.parse(result.prepare('SELECT body FROM items WHERE id=?').get(item).body).notes, exactNotes);
   await assert.rejects(run('restore', backup, restored, ledger));
+});
+
+test('D1 upgrade reserves existing archive IDs without replacing imported Undo plans', t => {
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  const migration = name => readFileSync(new URL('../../db/d1/migrations/' + name, import.meta.url), 'utf8');
+  for (const name of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql'])
+    database.exec(migration(name));
+  database.prepare('INSERT INTO user_heads VALUES (?, ?, ?)').run(user, 0, 'synthetic');
+  const archive = database.prepare('INSERT INTO legacy_records VALUES (?,?,?,?)');
+  archive.run(user, 'state.operations', item, '{}');
+  archive.run(user, 'state.operations', project, '{}');
+  archive.run(user, 'state.collaboration_history', item, '{}');
+  archive.run(user, 'state.collaboration_history', view, '{}');
+  const candidate = database.prepare('INSERT INTO legacy_undo_candidates VALUES (?,?,?,?)');
+  candidate.run(user, project, 'convertible', '{"changes":[],"references":[]}');
+  database.exec(migration('0004_imported_operation_reservations.sql'));
+  assert.deepEqual(database.prepare('SELECT operation_id, disposition FROM legacy_undo_candidates ORDER BY operation_id').all()
+    .map(row => [row.operation_id, row.disposition]), [
+    [item, 'archive_only'], [project, 'convertible'], [view, 'collaboration_receipt'],
+  ]);
 });

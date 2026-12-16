@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from 'jose';
-import { fail } from '../../domain/core';
+import { fail } from '../../domain/values';
 
 export type WorkerIdentity = Readonly<{ issuer: string; subject: string; expires: number; assertion: string }>;
 

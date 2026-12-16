@@ -173,13 +173,6 @@ async function loadThread(append = false) {
     row.append(author, text, reply);
     list.append(row);
   }
-  const previous = result.legacy_collaborations ?? [];
-  byId('legacy-collaborations').hidden = previous.length === 0;
-  byId('legacy-proposals').replaceChildren(...previous.map(record => {
-    const row = document.createElement('li');
-    row.textContent = record.proposal.title + ' · ' + record.decision + ' · ' + record.progress;
-    return row;
-  }));
   nextPost = result.next_id;
   byId('more-posts').hidden = !nextPost;
 }

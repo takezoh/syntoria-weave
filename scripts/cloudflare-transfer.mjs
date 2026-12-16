@@ -7,6 +7,7 @@ import { canonical, id, instant, perspectiveActions, perspectiveFilter, validate
 import { assertItemCollectionBudget } from '../lib/domain/item-budget.ts';
 import { evaluateItemPerspective, validateItemSnapshot } from '../lib/domain/item.ts';
 import { evaluatePerspective, normalizePerspectiveQuery } from '../lib/domain/perspective-query.ts';
+import { queryFromFilter } from '../lib/domain/query.ts';
 
 import { classifyLegacyUndo, legacyActionView, projectLegacyCollaboration } from './cloudflare-legacy-history.mjs';
 import { assessCutover, releaseFences, stageOperationalInventory, verifyRecovery } from './cloudflare-reconcile.mjs';
@@ -128,6 +129,19 @@ function key(table, row) {
   return parts.length === 1 ? parts[0] : canonical(parts);
 }
 
+function preserveArchivedOperationIds(tables) {
+  const candidates = new Map(tables.legacy_undo_candidates.map(row => [canonical([row.user_id, row.operation_id]), row]));
+  for (const [table, disposition] of [['state.operations', 'archive_only'], ['state.collaboration_history', 'collaboration_receipt']]) {
+    for (const row of tables.legacy_records) {
+      if (row.source_table !== table) continue;
+      const key = canonical([row.user_id, row.source_key]);
+      if (!candidates.has(key))
+        candidates.set(key, { user_id: row.user_id, operation_id: row.source_key, disposition, body: null });
+    }
+  }
+  return { ...tables, legacy_undo_candidates: [...candidates.values()] };
+}
+
 export function convertLegacy(transfer, manifest, { epoch, at }) {
   if (transfer.version !== 10 || manifest.version !== 1 || !exactKeys(transfer.tables, Object.keys(sourceTables))
       || !Object.values(transfer.tables).every(Array.isArray)
@@ -143,7 +157,7 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
       const unique = canonical([user, table, sourceKey]);
       if (sourceKeys.has(unique)) throw new Error('duplicate_source_identity');
       sourceKeys.add(unique);
-      const group = users.get(user) ?? { items: [], tags: [], assignments: [], perspectives: [], posts: [], revisions: [], rowRevision: 0, operations: [], collaborationOperations: new Set(), catalog: [] };
+      const group = users.get(user) ?? { items: [], tags: [], assignments: [], perspectives: [], posts: [], legacyPerspectives: [], revisions: [], rowRevision: 0, operations: [], collaborationOperations: new Set(), catalog: [] };
       users.set(user, group);
       tables.legacy_records.push({ user_id: user, source_table: table, source_key: sourceKey, body: canonical(row) });
       if (table === 'state.actions') group.items.push(legacyAction(row));
@@ -153,7 +167,17 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
         parent_id: ref(row.parent_id), order: integer(row.order),
       });
       if (table === 'state.action_tags') group.assignments.push({ item_id: id(row.action_id), tag_id: id(row.tag_id), revision: integer(row.revision) });
-      if (table === 'state.perspectives') group.perspectives.push(legacyPerspective(row));
+      if (table === 'state.perspectives') {
+        const view = legacyPerspective(row);
+        group.legacyPerspectives.push(view.definition);
+        if (view.definition.definition_version === 2) group.perspectives.push(view);
+        else {
+          const { filter, ...metadata } = view.definition;
+          group.perspectives.push({ type: view.type, definition: {
+            ...metadata, definition_version: 2, query: normalizePerspectiveQuery(queryFromFilter(filter)),
+          } });
+        }
+      }
       if (Object.hasOwn(row, 'revision')) group.rowRevision = Math.max(group.rowRevision, integer(row.revision));
       if (table === 'state.operations') {
         const after = integer(row.revision_after);
@@ -196,13 +220,13 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
       revision: head, actions: snapshot.items.filter(item => item.type === 'action').map(legacyActionView),
       projects: snapshot.items.filter(item => item.type === 'project').map(item => ({ ...item, name: item.title })),
       tags: snapshot.tags, action_tags: snapshot.assignments.map(row => ({ action_id: row.item_id, tag_id: row.tag_id, revision: row.revision })),
-      perspectives: snapshot.perspectives.map(view => view.definition), catalog_identity_ledger: snapshot.catalog,
+      perspectives: snapshot.legacyPerspectives, catalog_identity_ledger: snapshot.catalog,
     };
     validateGraph(legacy);
     tables.legacy_undo_candidates.push(...classifyLegacyUndo(snapshot.operations, snapshot.collaborationOperations, legacy,
       snapshot.items, evaluatedAt));
-    for (const perspective of snapshot.perspectives) {
-      const def = perspective.definition;
+    for (const [index, perspective] of snapshot.perspectives.entries()) {
+      const def = snapshot.legacyPerspectives[index];
       const before = (def.definition_version === 1
         ? perspectiveActions(legacy, evaluatedAt, def.filter)
         : evaluatePerspective(legacy, evaluatedAt, def.query)).map(item => item.id);
@@ -211,7 +235,7 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
       projection.push({ user, id: def.id, ids: after });
     }
   }
-  return { tables, sourceSha256: manifest.sha256, projectionSha256: digest(canonical(sorted(projection))), at };
+  return { tables: preserveArchivedOperationIds(tables), sourceSha256: manifest.sha256, projectionSha256: digest(canonical(sorted(projection))), at };
 }
 
 async function createEmptyDatabase(path) {
@@ -219,7 +243,7 @@ async function createEmptyDatabase(path) {
   await file.close();
   const database = new DatabaseSync(path);
   try {
-    for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql'])
+    for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql'])
       database.exec(await readFile(new URL('../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
     return database;
   } catch (error) {
@@ -297,16 +321,38 @@ function verifyBackup({ data, manifest }) {
   const keys = data?.version === 1 ? all.filter(table => !added.includes(table)) : all;
   if (![1, 2].includes(data?.version) || !exactKeys(data.tables, keys) || !Object.values(data.tables).every(Array.isArray)
       || canonical(backupManifest(data)) !== canonical(manifest)) throw new Error('backup_manifest_mismatch');
-  return data.version === 2 ? data : {
-    version: 2,
-    tables: {
-      ...emptyTables(), ...data.tables,
-      migration_fences: data.tables.user_heads.map(row => ({ user_id: row.user_id, epoch: row.epoch, released_at: null, evidence_sha256: null })),
-      legacy_collaboration_links: data.tables.legacy_records.filter(row => row.source_table === 'state.collaborations')
-        .map(row => projectLegacyCollaboration(JSON.parse(row.body)).link),
-      operation_receipts: data.tables.operation_receipts.map(row => ({ ...row, legacy_undo_of: null })),
-    },
+  const tables = data.version === 2 ? data.tables : {
+    ...emptyTables(), ...data.tables,
+    migration_fences: data.tables.user_heads.map(row => ({ user_id: row.user_id, epoch: row.epoch, released_at: null, evidence_sha256: null })),
+    legacy_collaboration_links: data.tables.legacy_records.filter(row => row.source_table === 'state.collaborations')
+      .map(row => projectLegacyCollaboration(JSON.parse(row.body)).link),
+    operation_receipts: data.tables.operation_receipts.map(row => ({ ...row, legacy_undo_of: null })),
   };
+  return { version: 2, tables };
+}
+
+export function inspectLegacyRecord(backup, { user, operation, canonicalPayload, collaboration }) {
+  const { tables } = verifyBackup(backup);
+  const records = tables.legacy_records.filter(row => row.user_id === requiredText(user));
+  if (operation !== undefined && collaboration === undefined && typeof canonicalPayload === 'string') {
+    const key = id(operation);
+    const record = records.find(row => row.source_key === key && row.source_table === 'state.operations')
+      ?? records.find(row => row.source_key === key && row.source_table === 'state.collaboration_history');
+    if (!record) return { status: 'unknown' };
+    const archived = JSON.parse(record.body);
+    if (canonicalPayload !== archived.canonical_payload) throw new Error('legacy_receipt_payload_mismatch');
+    const candidate = tables.legacy_undo_candidates.find(row => row.user_id === user && row.operation_id === operation);
+    return { status: 'committed', result: JSON.parse(archived.result), migration_undo_disposition: candidate?.disposition ?? 'archive_only' };
+  }
+  if (operation === undefined && collaboration !== undefined && canonicalPayload === undefined) {
+    const key = id(collaboration);
+    const record = records.find(row => row.source_key === key && row.source_table === 'state.collaborations');
+    if (!record) return { status: 'unknown' };
+    const history = records.filter(row => row.source_table === 'state.collaboration_history').map(row => JSON.parse(row.body))
+      .filter(row => row.collaboration_id === key).sort((a, b) => Number(a.revision) - Number(b.revision));
+    return { status: 'archived', record: JSON.parse(record.body), history };
+  }
+  throw new Error('invalid_legacy_record_selector');
 }
 
 export function stageCutover(source, { epoch, at }) {
@@ -339,7 +385,7 @@ export function compareRecovery({ backup, admissions, observed_heads }, restored
 }
 
 export async function applyD1Backup(database, backup) {
-  const { tables } = verifyBackup(backup);
+  const tables = preserveArchivedOperationIds(verifyBackup(backup).tables);
   const session = database.withSession('first-primary');
   const populated = Object.keys(targetTables).map(table => 'EXISTS(SELECT 1 FROM ' + table + ')').join(' OR ');
   const statements = [
@@ -365,7 +411,7 @@ export async function applyD1Backup(database, backup) {
 }
 
 export function d1ImportSql(backup) {
-  const { tables } = verifyBackup(backup);
+  const tables = preserveArchivedOperationIds(verifyBackup(backup).tables);
   const literal = value => {
     if (value === null) return 'NULL';
     if (Number.isSafeInteger(value)) return String(value);
@@ -384,7 +430,7 @@ export function d1ImportSql(backup) {
 }
 
 export function restoreBackup(backup, admissions, epoch) {
-  const data = verifyBackup(backup);
+  const data = { tables: preserveArchivedOperationIds(verifyBackup(backup).tables) };
   if (data.tables.user_heads.some(row => row.epoch === epoch) || data.tables.migration_fences.some(row => row.epoch === epoch))
     throw new Error('recovery_epoch_reused');
   const users = new Set(data.tables.user_heads.map(row => row.user_id));
@@ -444,6 +490,8 @@ async function run([command, source, target, input, option, ...excess]) {
   } else if (command === 'backup' && input === undefined) {
     const database = new DatabaseSync(source, { readOnly: true });
     try { await writeJson(target, createBackup(readConsistent(database))); } finally { database.close(); }
+  } else if (command === 'inspect-legacy' && input && option === undefined) {
+    await writeJson(target, inspectLegacyRecord(await readJson(source), await readJson(input)));
   } else if (command === 'sql' && input === undefined) {
     await writeFile(target, d1ImportSql(await readJson(source)), { flag: 'wx', mode: 0o600 });
   } else if (command === 'restore' && input && option === undefined) {

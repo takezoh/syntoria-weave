@@ -1,0 +1,80 @@
+import { itemDeltaKey } from '../../lib/data/model/item-history.ts';
+import { fail } from '../../lib/domain/values.ts';
+
+export function createFakeItemStore() {
+  let head = { revision: 0, epoch: 'test-epoch', write_fenced: 0 };
+  let snapshot = { items: [], posts: [], tags: [], assignments: [], perspectives: [] };
+  const receipts = new Map();
+  const versions = new Map();
+  const events = [];
+  let failure;
+
+  function replace(rows, delta) {
+    const key = itemDeltaKey(delta);
+    const kept = rows.filter(row => itemDeltaKey({ table: delta.table, before: row }) !== key);
+    return delta.after === null ? kept : [...kept, delta.after];
+  }
+
+  const store = {
+    async head() { return { ...head }; },
+    async page(after, limit, inbox) {
+      const items = snapshot.items.filter(item => item.id > after && (!inbox
+        || (item.type === 'action' && item.project_id === null && ['active', 'on-hold'].includes(item.status))));
+      return { head: { ...head }, items: items.sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit) };
+    },
+    async thread(item, after, limit) {
+      if (!snapshot.items.some(row => row.id === item)) fail('not_found', 'Item does not exist.', 404);
+      return snapshot.posts.filter(post => post.item_id === item && post.id > after)
+        .sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit);
+    },
+    async perspectives() { return snapshot.perspectives; },
+    async snapshot(postItem, undoTarget, importedUndoOf) {
+      const target = undoTarget?.operation_id ?? importedUndoOf;
+      return {
+        head: { ...head },
+        snapshot: { ...snapshot, posts: snapshot.posts.filter(post => post.item_id === postItem) },
+        targetVersions: [...versions].filter(([, revision]) => revision === undoTarget?.revision).map(([key]) => key),
+        alreadyUndone: target !== undefined && [...receipts.values()].some(({ receipt }) =>
+          receipt.undo_of === target || receipt.legacy_undo_of === target),
+      };
+    },
+    async receipt(operation) { return receipts.get(operation) ?? null; },
+    async importedOperation() { return null; },
+    async hasImportedItemRestriction() { return false; },
+    async history(after, through, limit, expiresBefore) {
+      const history = [...receipts.values()].map(row => row.receipt);
+      const oldest = history.find(row => row.revision > head.revision - 5000 &&
+        (row.revision > head.revision - 100 || row.committed_at >= expiresBefore))?.revision ?? null;
+      return { head: { ...head }, oldest, changes: history
+        .filter(row => row.revision > after && row.revision <= (through ?? head.revision)).slice(0, limit) };
+    },
+    async commit({ expected, stored }) {
+      const { receipt } = stored;
+      if (head.revision !== expected.revision || head.epoch !== expected.epoch || head.write_fenced ||
+          receipts.has(receipt.operation_id)) throw new Error('Commit guard rejected the write.');
+      if (failure === 'rollback') {
+        failure = undefined;
+        throw new Error('Synthetic failure before commit.');
+      }
+      const next = { ...snapshot };
+      for (const delta of receipt.changes) {
+        next[delta.table] = replace(next[delta.table], delta);
+        versions.set(delta.table + ':' + itemDeltaKey(delta), receipt.revision);
+      }
+      snapshot = next;
+      head = { ...head, revision: receipt.revision };
+      receipts.set(receipt.operation_id, stored);
+      events.push(receipt.revision);
+      if (failure === 'lost') {
+        failure = undefined;
+        throw new Error('Synthetic lost commit response.');
+      }
+    },
+  };
+  return {
+    store,
+    rollbackNext() { failure = 'rollback'; },
+    loseNextResponse() { failure = 'lost'; },
+    events() { return [...events]; },
+  };
+}

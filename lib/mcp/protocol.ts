@@ -1,4 +1,4 @@
-import {ActionError} from '../domain/core';
+import {ActionError} from '../domain/values';
 
 /** Initialize-based revisions; the server keeps their session-free behavior for existing clients. */
 export const LEGACY_VERSIONS:readonly string[]=['2025-03-26','2025-06-18','2025-11-25'];

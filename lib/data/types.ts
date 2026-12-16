@@ -1,7 +1,8 @@
 /** Shared data contracts. Keep this module free of runtime values and capabilities. */
 export type DeepReadonly<T> = T extends readonly (infer Item)[] ? readonly DeepReadonly<Item>[] : T extends object ? { readonly [Key in keyof T]: DeepReadonly<T[Key]> } : T;
 
-export type ActionStatus = 'active' | 'on-hold' | 'completed' | 'dropped';
+export type ItemStatus = 'active' | 'on-hold' | 'completed' | 'dropped';
+export type ActionStatus = ItemStatus;
 
 export type Action = Readonly<{
   id: string;
@@ -251,12 +252,27 @@ export type UndoAvailability = 'available' | 'conflict' | 'undone' | 'not_undoab
 export type RecentChangeItem = RecentChange & Readonly<{ undo: Readonly<{ status: UndoAvailability }> }>;
 
 export type ItemType = 'action' | 'project';
-export type Item = Action & Readonly<{
-  type: ItemType;
+export type Item = Readonly<{
+  id: string;
+  title: string;
+  status: ItemStatus;
+  parent_id: string | null;
+  project_id: string | null;
+  due_at: string | null;
+  defer_until: string | null;
+  flagged: boolean;
+  notes: string;
+  metadata: string;
+  order: number;
+  revision: number;
+  created_at: string;
+  updated_at: string;
   description: string;
-  project_order: number | null;
   provenance: Readonly<{ created_by: ItemProvenanceActor | null; updated_by: ItemProvenanceActor | null }>;
-}>;
+}> & (
+  | Readonly<{ type: 'project'; project_order: number }>
+  | Readonly<{ type: 'action'; project_order: number | null }>
+);
 
 export type ItemActor = Readonly<{ id: string; kind: 'user' | 'client' | 'bot' }>;
 export type ItemProvenanceActor = Readonly<{ id: string | null; kind: ItemActor['kind'] }>;
