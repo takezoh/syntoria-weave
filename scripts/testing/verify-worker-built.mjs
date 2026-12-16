@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { unstable_readConfig } from 'wrangler';
+import { captureD1Backup, compareRecovery, createBackup, d1ImportSql, restoreBackup } from '../cloudflare-transfer.mjs';
+import { publishBackupObject, readBackupObject } from '../cloudflare-backup-object.mjs';
 
 const require = createRequire(import.meta.url);
 const wrangler = createRequire(require.resolve('wrangler/package.json'));
@@ -15,6 +17,7 @@ const firstId = '11111111-1111-4111-8111-111111111111';
 const secondId = '22222222-2222-4222-8222-222222222222';
 const opA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const opB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const at = '2026-12-16T09:00:00.000Z';
 
 test('built Worker isolates share D1, reject a competing revision, and roll back a failing SQL batch', async t => {
   const { publicKey, privateKey } = await generateKeyPair('RS256');
@@ -25,7 +28,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
     { type: 'ESModule', path: out + 'fixture.mjs', contents: `
       import { createItemWorker } from './index.mjs';
       const keys = () => crypto.subtle.importKey('jwk', ${JSON.stringify(jwk)}, {name:'RSASSA-PKCS1-v1_5', hash:'SHA-256'}, false, ['verify']);
-      export default createItemWorker({ keys });
+      export default createItemWorker({ keys, now: () => '2026-12-16T09:00:00.000Z' });
     ` },
     { type: 'ESModule', path: out + 'index.mjs', contents: bundle },
   ];
@@ -40,6 +43,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
     compatibilityDate: '2026-12-03', modulesRoot: out, modules,
     routes: [origin + '/*'],
     d1Databases: { DATA: 'synthetic-item-d1' },
+    r2Buckets: { BACKUPS: 'synthetic-item-backups' },
     assets: { directory: out + 'assets', binding: 'ASSETS', run_worker_first: true },
     outboundService: () => new Response('Unexpected outbound request.', { status: 502 }),
     bindings: {
@@ -47,13 +51,18 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
     },
   };
   const mf = new Miniflare(convertV4MiniflareOptions({
-    workers: [{ ...common, name: 'items-a' }, { ...common, name: 'items-b' }],
+    workers: [{ ...common, name: 'items-a' }, { ...common, name: 'items-b' },
+      { ...common, name: 'items-restored', d1Databases: { DATA: 'synthetic-restored-d1' } }],
     host: '127.0.0.1',
   }));
   t.after(() => mf.dispose());
   const database = await mf.getD1Database('DATA', 'items-a');
-  const schema = await readFile(new URL('../../db/d1/migrations/0001_items.sql', import.meta.url), 'utf8');
-  await database.batch(schema.split(';').map(line => line.trim()).filter(Boolean).map(sql => database.prepare(sql)));
+  const restoredDatabase = await mf.getD1Database('DATA', 'items-restored');
+  const d1Statements = (db, sql) => sql.split(';').map(line => line.trim()).filter(Boolean).map(line => db.prepare(line));
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql']) {
+    const schema = await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8');
+    for (const db of [database, restoredDatabase]) await db.batch(d1Statements(db, schema));
+  }
   await database.batch([
     database.prepare("INSERT INTO user_heads VALUES ('user-a',0,'epoch-a'), ('user-b',0,'epoch-b')"),
     database.prepare(`INSERT INTO admissions VALUES
@@ -108,4 +117,126 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.equal((await database.prepare("SELECT revision FROM user_heads WHERE user_id='user-a'").first()).revision, 1);
   assert.equal((await database.prepare("SELECT COUNT(*) AS total FROM operation_receipts WHERE user_id='user-a'").first()).total, 1);
   assert.equal((await database.prepare("SELECT COUNT(*) AS total FROM item_outbox WHERE user_id='user-a'").first()).total, 1);
+
+  const fence = database.prepare('INSERT INTO migration_fences (user_id,epoch) VALUES (?,?)');
+  await fence.bind('user-a', 'epoch-a').run();
+  assert.equal((await rpc(workerA, jwtA, 'apply_item_change', {
+    ...change('cccccccc-cccc-4ccc-8ccc-cccccccccccc', secondId, 1),
+  })).error.code, 'cutover_blocked');
+
+  const bucket = await mf.getR2Bucket('BACKUPS', 'items-a');
+  const artifact = await captureD1Backup(database);
+  const observedHeads = artifact.data.tables.user_heads.map(({ user_id, revision }) => ({ user_id, revision }));
+  const currentAdmissions = artifact.data.tables.admissions.filter(row => row.subject === 'web-a');
+
+  const expectedObject = await publishBackupObject(bucket, artifact);
+  assert.equal(await publishBackupObject(bucket, artifact), expectedObject);
+  assert.deepEqual(await readBackupObject(bucket, expectedObject), artifact);
+  await assert.rejects(readBackupObject(bucket, 'a'.repeat(64)), /backup_object_incomplete/);
+  const incomplete = createBackup({ ...artifact.data.tables, admissions: currentAdmissions });
+  let interruptedHash;
+  await assert.rejects(publishBackupObject({
+    put: (key, body, options) => {
+      const [, hash, name] = key.split('/');
+      interruptedHash = hash;
+      if (name === 'complete.json') throw new Error('Synthetic interruption');
+      return bucket.put(key, body, options);
+    },
+    get: key => bucket.get(key),
+  }, incomplete), /Synthetic interruption/);
+  await assert.rejects(readBackupObject(bucket, interruptedHash), /backup_object_incomplete/);
+  assert.equal(await publishBackupObject(bucket, incomplete), interruptedHash);
+  assert.deepEqual(await readBackupObject(bucket, interruptedHash), incomplete);
+
+  const recovered = await readBackupObject(bucket, expectedObject);
+  const restore = createBackup(restoreBackup(recovered, currentAdmissions, 'new-epoch'));
+  await restoredDatabase.batch(d1Statements(restoredDatabase, d1ImportSql(restore)));
+  const readback = await captureD1Backup(restoredDatabase);
+  const compared = compareRecovery({ backup: recovered, admissions: currentAdmissions, observed_heads: observedHeads }, readback);
+  assert.deepEqual(compared.findings, []);
+  const restoredWorker = await mf.getWorker('items-restored');
+  const oldAuth = await restoredWorker.fetch(origin + '/mcp', { headers: { authorization: 'Bearer ' + jwtA } });
+  assert.equal(oldAuth.status, 403);
+  const restoredWeb = await restoredWorker.fetch(origin + '/api/items', { method: 'POST', headers: {
+    'cf-access-jwt-assertion': jwtWeb, 'content-type': 'application/json', origin,
+  }, body: JSON.stringify({ name: 'list_items', arguments: {} }) });
+  assert.equal((await restoredWeb.json()).revision, 1);
+
+  const key = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000000';
+  const actor = { id: 'capacity-actor', kind: 'client' };
+  const makeItem = (id, parent_id = null, notes = '') => ({
+    id, type: 'action', title: 'Synthetic', parent_id, project_id: null, status: 'active',
+    due_at: null, defer_until: null, notes, metadata: '', description: '', order: 0, project_order: null, flagged: false,
+    revision: 0, created_at: at, updated_at: at, provenance: { created_by: null, updated_by: null },
+  });
+  async function seed(user, rows) {
+    await database.batch([
+      database.prepare('INSERT INTO user_heads VALUES (?,0,?)').bind(user, user),
+      database.prepare("INSERT INTO admissions VALUES (?,?, 'mcp', ?,?,'client',1,1,1)").bind(issuer, user, user, actor.id),
+    ]);
+    for (let offset = 0; offset < rows.length; offset += 10) {
+      const slice = rows.slice(offset, offset + 10);
+      await database.prepare('INSERT INTO items (user_id,id,type,parent_id,project_id,status,title_key,revision,body) VALUES '
+        + slice.map(() => '(?,?,?,?,?,?,?,?,?)').join(','))
+        .bind(...slice.flatMap(row => [user, row.id, row.type, row.parent_id, row.project_id, row.status,
+          JSON.stringify(row.title), row.revision, JSON.stringify(row)])).run();
+    }
+    return token(user, 'mcp');
+  }
+  const root = n => ({ kind: 'put_item', id: key(n), status: 'completed' });
+  const measure = async (samples, fn) => {
+    const durations = [];
+    let value;
+    for (let sample = 0; sample < samples; sample += 1) {
+      const started = performance.now();
+      value = await fn(sample);
+      durations.push(Number((performance.now() - started).toFixed(2)));
+    }
+    return { value, durations };
+  };
+  const put = (subject, operation_id, expected_revision, change) =>
+    rpc(workerA, subject, 'apply_item_change', { schemaVersion: 2, operation_id, expected_revision, change });
+
+  const deepRows = Array.from({ length: 2_000 }, (_, i) => makeItem(key(i + 1), i ? key(i) : null));
+  const byteCount = rows => rows.reduce((sum, row) => sum + Buffer.byteLength(JSON.stringify(row)), 0);
+  const noteLength = Math.floor((3_998_000 - byteCount(deepRows)) / deepRows.length);
+  for (const row of deepRows) row.notes = 'a'.repeat(noteLength);
+  deepRows[0].notes += 'a'.repeat(3_998_000 - byteCount(deepRows));
+  const deep = await seed('capacity', deepRows);
+  const tooMany = await put(deep, key(3000), 0, { kind: 'put_item', id: key(2001), title: 'Too many' });
+  assert.equal(tooMany.error.code, 'state_too_large');
+  assert.equal((await put(deep, key(3001), 0, root(1984))).error.code, 'change_too_large');
+  const cascade = await measure(1, () => put(deep, key(3002), 0, root(1985)));
+  assert.equal(cascade.value.changes.length, 16);
+  assert.equal((await put(deep, key(3003), 1, { kind: 'put_perspective', id: key(4000), name: 'All' })).revision, 2);
+  const query = () => rpc(workerA, deep, 'query_item_perspective', { id: key(4000), at });
+  assert.equal((await query()).items.length, 2_000);
+  const projection = await measure(5, query);
+  assert.equal(projection.value.items.length, 2_000);
+  assert.equal((await put(deep, key(3004), 2, { kind: 'put_item', id: key(2), notes: 'a'.repeat(65_536) })).error.code, 'state_too_large');
+  assert.equal((await rpc(workerA, deep, 'list_items', {})).revision, 2);
+
+  const model = Array.from({ length: 16 }, (_, i) => makeItem(key(i + 1), i ? key(1) : null));
+  const receiptBytes = (rows, title) => Buffer.byteLength(JSON.stringify({
+    operation_id: key(5000), revision: 1, actor, committed_at: at, undo_of: null,
+    changes: rows.map((row, index) => ({ table: 'items', before: row, after: { ...row,
+      title: index === 0 ? title : row.title, status: 'completed', revision: 1,
+      provenance: { ...row.provenance, updated_by: actor },
+    } })),
+  }));
+  const extra = Math.floor((1_000_000 - receiptBytes(model, model[0].title)) / (2 * model.length));
+  const ample = model.map(row => ({ ...row, notes: 'a'.repeat(extra) }));
+  const byteGap = 1_000_000 - receiptBytes(ample, ample[0].title);
+  const title = ample[0].title + 'a'.repeat(byteGap);
+  assert.equal(receiptBytes(ample, title), 1_000_000);
+  const receiptOK = await seed('receipt-ok', ample);
+  const receiptFail = await seed('receipt-fail', ample);
+  const atLimit = await measure(1, () => put(receiptOK, key(5000), 0, { ...root(1), title }));
+  assert.equal(Buffer.byteLength(JSON.stringify(atLimit.value)), 1_000_000);
+  assert.equal((await put(receiptFail, key(5000), 0, { ...root(1), title: title + 'a' })).error.code, 'change_too_large');
+  assert.equal((await rpc(workerA, receiptFail, 'list_items', {})).revision, 0);
+
+  t.diagnostic(JSON.stringify({ elapsed_ms: {
+    cascade_16_at_2000: cascade.durations, warmed_query_2000: projection.durations, receipt_1000000: atLimit.durations,
+  }, persisted_items: 2_000, initial_item_bytes: byteCount(deepRows), cascade: 16, receipt_bytes: 1_000_000 }));
 });

@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { requestRedrive } from '../../scripts/cloudflare-redrive.mjs';
 import { createItemBotStore, createMcpItemReader, syncItemBot } from '../../scripts/item-bot.mjs';
+import { sqliteBinding } from '../helpers/item-sqlite.mjs';
 import { createItemWorker } from '../../lib/server/worker/entry.ts';
 
 const origin = 'https://items.example.test';
@@ -11,39 +13,11 @@ const issuer = 'https://team.example.test';
 const item = '11111111-1111-4111-8111-111111111111';
 const operation = '22222222-2222-4222-8222-222222222222';
 
-function sqliteBinding(sqlite) {
-  return {
-    withSession() { return this; },
-    prepare(sql) {
-      const bind = (...values) => ({
-        first: async () => sqlite.prepare(sql).get(...values) ?? null,
-        all: async () => ({ results: sqlite.prepare(sql).all(...values) }),
-        run: async () => sqlite.prepare(sql).run(...values),
-        runInBatch() {
-          const statement = sqlite.prepare(sql);
-          return { success: true, results: statement.all(...values) };
-        },
-      });
-      return { bind, ...bind() };
-    },
-    async batch(statements) {
-      sqlite.exec('BEGIN IMMEDIATE');
-      try {
-        const results = statements.map(statement => statement.runInBatch());
-        sqlite.exec('COMMIT');
-        return results;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  };
-}
 
 async function fixture(t, options = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql'])
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql'])
     sqlite.exec(readFileSync(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   sqlite.exec(`
     INSERT INTO user_heads VALUES ('owner-a', 0, 'epoch-a'), ('owner-b', 0, 'epoch-b');
@@ -287,4 +261,63 @@ test('a read-only Bot reloads a saved cursor, applies feed changes, and resnapsh
   assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 1);
   assert.notEqual(createItemBotStore(db).checkpoint().cursor, before.cursor);
   assert.equal((await (await rpc('apply_item_change', {})).json()).result.structuredContent.error.code, 'insufficient_scope');
+});
+
+test('DLQ ingestion, operator redrive, and redelivered messages preserve one logical event', async t => {
+  const seen = [];
+  const { sqlite, request, mcp, worker, env } = await fixture(t, {
+    sendWebhook: async (_url, init) => {
+      seen.push(init.headers['webhook-id']);
+      return new Response(null, { status: seen.length === 1 ? 503 : 204 });
+    },
+  });
+  sqlite.exec("INSERT INTO item_subscriptions VALUES ('owner-a','subscription',1,1,0,'receiver')");
+  env.ITEM_DLQ_NAME = 'dead';
+  env.WEBHOOK_DESTINATIONS = JSON.stringify({
+    receiver: { url: 'https://receiver.example.test/notification', secret: 'whsec_' + Buffer.alloc(32, 7).toString('base64') },
+  });
+  const queue = [];
+  let loseEnqueueResponse = false;
+  env.ITEM_QUEUE = { async send(body) {
+    queue.push(body);
+    if (loseEnqueueResponse) throw new Error('Synthetic lost Queue ACK');
+  } };
+  const waits = [];
+  const context = { waitUntil: promise => waits.push(promise) };
+  const invoke = async (name, args) => {
+    const result = await request('/mcp', { headers: { authorization: 'Bearer ' + mcp }, context,
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } });
+    await Promise.all(waits.splice(0));
+    return (await result.json()).result.structuredContent;
+  };
+  const consume = async (queueName, body) => {
+    const outcomes = [];
+    await worker.queue({ queue: queueName, messages: [{ body, attempts: 3,
+      ack: () => outcomes.push('ack'), retry: () => outcomes.push('retry') }] }, env);
+    return outcomes;
+  };
+  assert.equal((await invoke('apply_item_change', { schemaVersion: 2, expected_revision: 0, operation_id: operation,
+    change: { kind: 'put_item', id: item, title: 'Item' } })).revision, 1);
+  const original = queue[0];
+  assert.deepEqual(await consume('items', original), ['retry']);
+  assert.deepEqual(await consume('dead', original), ['ack']);
+  assert.deepEqual(await consume('dead', original), ['ack']);
+  const subject = { user: 'owner-a', epoch: 'epoch-a', revision: 1, attempt: 0 };
+  const first = requestRedrive(sqlite, subject, '2026-12-16T00:00:00Z');
+  assert.deepEqual(requestRedrive(sqlite, subject, '2026-12-17T00:00:00Z'), first);
+  loseEnqueueResponse = true;
+  await invoke('list_items', {});
+  loseEnqueueResponse = false;
+  await invoke('list_items', {});
+  await invoke('list_items', {});
+  assert.deepEqual(queue.map(row => row.attempt), [0, 1, 1]);
+  assert.deepEqual(await consume('items', queue[1]), ['ack']);
+  assert.deepEqual(await consume('items', queue[2]), ['ack']);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0], seen[1]);
+  assert.deepEqual(requestRedrive(sqlite, subject, '2026-12-18T00:00:00Z').requested_at, first.requested_at);
+  sqlite.exec("UPDATE user_heads SET epoch='restored' WHERE user_id='owner-a'");
+  assert.throws(() => requestRedrive(sqlite, subject, '2026-12-19T00:00:00Z'), /redrive_ineligible/);
+  assert.deepEqual(await consume('items', queue[1]), ['ack']);
+  assert.equal(seen.length, 2);
 });

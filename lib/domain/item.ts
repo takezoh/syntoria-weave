@@ -145,7 +145,6 @@ function postThread(snapshot: ItemSnapshot, input: Record<string, unknown>, cont
   const key = id(input.id);
   const item = id(input.item_id);
   if (!snapshot.items.some(row => row.id === item)) fail('not_found', 'Item does not exist.', 404);
-  if (snapshot.posts.length >= 2_000) fail('state_too_large', 'This Thread would exceed the supported size.', 413);
   if (snapshot.posts.some(post => post.item_id === item && post.id === key)) fail('duplicate_id', 'Post ID already exists.', 409);
   const reply = supplied(input, 'reply_to', nullableId, null);
   if (reply !== null && !snapshot.posts.some(post => post.id === reply && post.item_id === item))
@@ -182,8 +181,6 @@ function setTag(snapshot: ItemSnapshot, input: Record<string, unknown>, context:
     fail('not_found', 'Item or tag does not exist.', 404);
   const before = snapshot.assignments.find(row => row.item_id === item && row.tag_id === tag) ?? null;
   const assigned = booleanFlag(input.assigned);
-  if (assigned && !before && snapshot.assignments.length >= 2_000)
-    fail('state_too_large', 'This Item store would exceed the assignment limit.', 413);
   return assigned
     ? before ? [] : [{ table: 'assignments', before, after: { item_id: item, tag_id: tag, revision: context.revision } }]
     : before ? [{ table: 'assignments', before, after: null }] : [];
@@ -293,8 +290,6 @@ function validateChanges(snapshot: ItemSnapshot, changes: readonly ItemDelta[]) 
     if (change.table === 'perspectives') return { ...state, perspectives: mutate(state.perspectives, change, keyOf.perspectives) };
     return state;
   }, snapshot);
-  if ([updatedItems, other.posts, other.tags, other.assignments, other.perspectives].some(rows => rows.length > 2_000))
-    fail('state_too_large', 'The operation would exceed the supported graph size.', 413);
   validateItemSnapshot({ ...other, items: updatedItems });
   return changes;
 }

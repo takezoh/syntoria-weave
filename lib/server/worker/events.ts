@@ -5,6 +5,7 @@ import { accessFingerprint } from './access';
 export type ItemEventEnv = Readonly<{
   DATA: D1Database;
   ITEM_QUEUE?: Queue<ItemEvent>;
+  ITEM_DLQ_NAME?: string;
   WEBHOOK_DESTINATIONS?: string;
 }>;
 
@@ -33,11 +34,13 @@ function validEvent(body: unknown): body is ItemEvent {
   const event = body as Partial<ItemEvent>;
   return typeof event.user_id === 'string' && event.user_id.length > 0 && event.user_id.length <= 512
     && typeof event.epoch === 'string' && event.epoch.length > 0 && event.epoch.length <= 512
-    && Number.isSafeInteger(event.revision) && event.revision! > 0;
+    && Number.isSafeInteger(event.revision) && event.revision! > 0
+    && (event.attempt === undefined || (Number.isSafeInteger(event.attempt) && event.attempt >= 0 && event.attempt < Number.MAX_SAFE_INTEGER));
 }
 
 async function notify(env: ItemEventEnv, event: ItemEvent, now: () => string, send: typeof fetch) {
   const store = bindItemEvents(env.DATA);
+  if (await store.deliveryPaused(event)) throw new Error('Event delivery is paused.');
   const targets = await store.destinations(event);
   if (targets.length > 16) throw new Error('Too many webhook subscriptions for this event.');
   let failed = false;
@@ -66,19 +69,22 @@ async function notify(env: ItemEventEnv, event: ItemEvent, now: () => string, se
       failed = true;
     }
   }
-  if (failed) throw new Error('One or more webhook deliveries need retry.');
+  if (failed || await store.deliveryPaused(event)) throw new Error('One or more webhook deliveries need retry.');
 }
 
 export async function consumeItemEvents(
   batch: MessageBatch<unknown>, env: ItemEventEnv, now: () => string, send: typeof fetch = fetch,
 ) {
+  const deadLetter = env.ITEM_DLQ_NAME !== undefined && batch.queue === env.ITEM_DLQ_NAME;
   for (const message of batch.messages) {
     if (!validEvent(message.body)) {
-      message.ack();
+      if (deadLetter) message.retry();
+      else message.ack();
       continue;
     }
     try {
-      await notify(env, message.body, now, send);
+      if (deadLetter) await bindItemEvents(env.DATA).recordDeadLetter(message.body, now());
+      else await notify(env, message.body, now, send);
       message.ack();
     } catch {
       message.retry({ delaySeconds: Math.min(600, 5 * 2 ** message.attempts) });

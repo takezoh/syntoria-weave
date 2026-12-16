@@ -173,13 +173,20 @@ async function loadThread(append = false) {
     row.append(author, text, reply);
     list.append(row);
   }
+  const previous = result.legacy_collaborations ?? [];
+  byId('legacy-collaborations').hidden = previous.length === 0;
+  byId('legacy-proposals').replaceChildren(...previous.map(record => {
+    const row = document.createElement('li');
+    row.textContent = record.proposal.title + ' · ' + record.decision + ' · ' + record.progress;
+    return row;
+  }));
   nextPost = result.next_id;
   byId('more-posts').hidden = !nextPost;
 }
 
 async function acceptReceipt(receipt, pending) {
   sessionStorage.removeItem(pendingKey());
-  lastChange = receipt.undo_of ? undefined : receipt.operation_id;
+  lastChange = receipt.undo_of || receipt.legacy_undo_of ? undefined : receipt.operation_id;
   if (pending.name === 'undo_item_change' && selected && !dirty()) {
     const change = receipt.changes.find(row => row.table === 'items' && (row.after ?? row.before).id === selected);
     if (change) showItem(change.after, receipt.revision);

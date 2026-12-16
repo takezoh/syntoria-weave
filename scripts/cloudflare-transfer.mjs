@@ -4,8 +4,12 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { canonical, id, instant, perspectiveActions, perspectiveFilter, validateGraph } from '../lib/domain/core.ts';
+import { assertItemCollectionBudget } from '../lib/domain/item-budget.ts';
 import { evaluateItemPerspective, validateItemSnapshot } from '../lib/domain/item.ts';
 import { evaluatePerspective, normalizePerspectiveQuery } from '../lib/domain/perspective-query.ts';
+
+import { classifyLegacyUndo, legacyActionView, projectLegacyCollaboration } from './cloudflare-legacy-history.mjs';
+import { assessCutover, releaseFences, stageOperationalInventory, verifyRecovery } from './cloudflare-reconcile.mjs';
 
 const sourceTables = {
   'state.projects': ['id'],
@@ -28,12 +32,16 @@ const targetTables = {
   tags: ['user_id', 'id', 'parent_id', 'title_key', 'revision', 'body'],
   tag_assignments: ['user_id', 'item_id', 'tag_id', 'revision'],
   perspectives: ['user_id', 'id', 'revision', 'body'],
-  operation_receipts: ['user_id', 'operation_id', 'revision', 'canonical_payload', 'actor_id', 'actor_kind', 'committed_at', 'undo_of', 'delta'],
+  operation_receipts: ['user_id', 'operation_id', 'revision', 'canonical_payload', 'actor_id', 'actor_kind', 'committed_at', 'undo_of', 'delta', 'legacy_undo_of'],
   item_outbox: ['user_id', 'revision', 'epoch', 'enqueued_at'],
   item_versions: ['user_id', 'entity', 'entity_key', 'revision'],
   legacy_records: ['user_id', 'source_table', 'source_key', 'body'],
   item_subscriptions: ['user_id', 'id', 'generation', 'enabled', 'after_revision', 'receiver_id'],
   item_deliveries: ['user_id', 'subscription_id', 'generation', 'epoch', 'revision', 'delivered_at'],
+  migration_fences: ['user_id', 'epoch', 'released_at', 'evidence_sha256'],
+  legacy_collaboration_links: ['user_id', 'collaboration_id', 'legacy_item_id', 'blocks_conversion'],
+  legacy_undo_candidates: ['user_id', 'operation_id', 'disposition', 'body'],
+  item_dead_letters: ['user_id', 'epoch', 'revision', 'attempt', 'received_at', 'requested_at', 'enqueued_at'],
 };
 const digest = input => createHash('sha256').update(input).digest('hex');
 const exactKeys = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -135,7 +143,7 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
       const unique = canonical([user, table, sourceKey]);
       if (sourceKeys.has(unique)) throw new Error('duplicate_source_identity');
       sourceKeys.add(unique);
-      const group = users.get(user) ?? { items: [], tags: [], assignments: [], perspectives: [], posts: [], revisions: [], rowRevision: 0 };
+      const group = users.get(user) ?? { items: [], tags: [], assignments: [], perspectives: [], posts: [], revisions: [], rowRevision: 0, operations: [], collaborationOperations: new Set(), catalog: [] };
       users.set(user, group);
       tables.legacy_records.push({ user_id: user, source_table: table, source_key: sourceKey, body: canonical(row) });
       if (table === 'state.actions') group.items.push(legacyAction(row));
@@ -151,7 +159,13 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
         const after = integer(row.revision_after);
         if (after < 1 || integer(row.revision_before) !== after - 1) throw new Error('invalid_source_revision');
         group.revisions.push(after);
+        group.operations.push(row);
       }
+      if (table === 'state.catalog_identity_ledger') group.catalog.push({
+        kind: row.kind, identity: row.identity, revision: integer(row.revision),
+      });
+      if (table === 'state.collaborations') tables.legacy_collaboration_links.push(projectLegacyCollaboration(row).link);
+      if (table === 'state.collaboration_history') group.collaborationOperations.add(row.operation_id);
     }
   }
   const evaluatedAt = time(at);
@@ -159,12 +173,14 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
   for (const [user, snapshot] of users) {
     if (snapshot.items.length !== new Set(snapshot.items.map(row => row.id)).size)
       throw new Error('action_project_id_collision');
+    assertItemCollectionBudget(snapshot);
     validateItemSnapshot(snapshot);
     const revisions = snapshot.revisions.sort((left, right) => left - right);
     const head = revisions.at(-1) ?? 0;
     if (head < snapshot.rowRevision || revisions.some((revision, index) => index > 0 && revision !== revisions[index - 1] + 1))
       throw new Error('source_watermark_mismatch');
     tables.user_heads.push({ user_id: user, revision: head, epoch: requiredText(epoch) });
+    tables.migration_fences.push({ user_id: user, epoch, released_at: null, evidence_sha256: null });
     for (const row of snapshot.items) {
       tables.items.push({ user_id: user, id: row.id, type: row.type, parent_id: row.parent_id, project_id: row.project_id,
         status: row.status, title_key: JSON.stringify(row.title), revision: row.revision, body: canonical(row) });
@@ -177,12 +193,14 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
       user_id: user, id: view.definition.id, revision: view.definition.revision, body: canonical(view),
     });
     const legacy = {
-      revision: head, actions: snapshot.items.filter(item => item.type === 'action'),
+      revision: head, actions: snapshot.items.filter(item => item.type === 'action').map(legacyActionView),
       projects: snapshot.items.filter(item => item.type === 'project').map(item => ({ ...item, name: item.title })),
       tags: snapshot.tags, action_tags: snapshot.assignments.map(row => ({ action_id: row.item_id, tag_id: row.tag_id, revision: row.revision })),
-      perspectives: snapshot.perspectives.map(view => view.definition), catalog_identity_ledger: [],
+      perspectives: snapshot.perspectives.map(view => view.definition), catalog_identity_ledger: snapshot.catalog,
     };
     validateGraph(legacy);
+    tables.legacy_undo_candidates.push(...classifyLegacyUndo(snapshot.operations, snapshot.collaborationOperations, legacy,
+      snapshot.items, evaluatedAt));
     for (const perspective of snapshot.perspectives) {
       const def = perspective.definition;
       const before = (def.definition_version === 1
@@ -201,7 +219,7 @@ async function createEmptyDatabase(path) {
   await file.close();
   const database = new DatabaseSync(path);
   try {
-    for (const migration of ['0001_items.sql', '0002_event_delivery.sql'])
+    for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql'])
       database.exec(await readFile(new URL('../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
     return database;
   } catch (error) {
@@ -256,15 +274,68 @@ function readConsistent(database) {
   }
 }
 
+function backupManifest(data) {
+  return { sha256: digest(canonical(data)), counts: counts(data.tables), table_digests: tableDigests(data.tables) };
+}
+
+export async function captureD1Backup(database) {
+  const session = database.withSession('first-primary');
+  const tables = Object.entries(targetTables);
+  const results = await session.batch(tables.map(([table, columns]) =>
+    session.prepare('SELECT ' + columns.join(',') + ' FROM ' + table)));
+  return createBackup(Object.fromEntries(tables.map(([table], index) => [table, sorted(results[index].results)])));
+}
+
 export function createBackup(tables) {
-  const data = { version: 1, tables };
-  return { data, manifest: { sha256: digest(canonical(data)), counts: counts(tables), table_digests: tableDigests(tables) } };
+  const data = { version: 2, tables };
+  return { data, manifest: backupManifest(data) };
 }
 
 function verifyBackup({ data, manifest }) {
-  if (data?.version !== 1 || !exactKeys(data.tables, Object.keys(targetTables)) || !Object.values(data.tables).every(Array.isArray)
-      || canonical(createBackup(data.tables).manifest) !== canonical(manifest)) throw new Error('backup_manifest_mismatch');
-  return data;
+  const all = Object.keys(targetTables);
+  const added = ['migration_fences', 'legacy_collaboration_links', 'legacy_undo_candidates', 'item_dead_letters'];
+  const keys = data?.version === 1 ? all.filter(table => !added.includes(table)) : all;
+  if (![1, 2].includes(data?.version) || !exactKeys(data.tables, keys) || !Object.values(data.tables).every(Array.isArray)
+      || canonical(backupManifest(data)) !== canonical(manifest)) throw new Error('backup_manifest_mismatch');
+  return data.version === 2 ? data : {
+    version: 2,
+    tables: {
+      ...emptyTables(), ...data.tables,
+      migration_fences: data.tables.user_heads.map(row => ({ user_id: row.user_id, epoch: row.epoch, released_at: null, evidence_sha256: null })),
+      legacy_collaboration_links: data.tables.legacy_records.filter(row => row.source_table === 'state.collaborations')
+        .map(row => projectLegacyCollaboration(JSON.parse(row.body)).link),
+      operation_receipts: data.tables.operation_receipts.map(row => ({ ...row, legacy_undo_of: null })),
+    },
+  };
+}
+
+export function stageCutover(source, { epoch, at }) {
+  const { tables } = convertLegacy(source.transfer, source.manifest, { epoch, at });
+  const findings = stageOperationalInventory(tables, source);
+  return { tables, findings };
+}
+
+export function compareCutover(source, backup, at) {
+  const { tables: candidate } = verifyBackup(backup);
+  const epochs = new Set(candidate.user_heads.map(row => row.epoch));
+  if (epochs.size > 1) throw new Error('mixed_migration_epochs');
+  const { tables, findings } = stageCutover(source, { epoch: epochs.values().next().value ?? 'empty', at });
+  return {
+    sourceSha256: digest(canonical(source)), targetSha256: backup.manifest.sha256,
+    findings: assessCutover(tables, candidate, findings),
+  };
+}
+
+export function compareRecovery({ backup, admissions, observed_heads }, restored) {
+  const { tables: candidate } = verifyBackup(restored);
+  const epochs = new Set(candidate.user_heads.map(row => row.epoch));
+  if (epochs.size > 1) throw new Error('mixed_recovery_epochs');
+  const expected = restoreBackup(backup, admissions, epochs.values().next().value ?? 'empty');
+  return {
+    sourceSha256: digest(canonical({ backup: backup.manifest, admissions, observed_heads })),
+    targetSha256: restored.manifest.sha256,
+    findings: verifyRecovery(expected, candidate, observed_heads, verifyBackup(backup).tables),
+  };
 }
 
 export function d1ImportSql(backup) {
@@ -279,13 +350,17 @@ export function d1ImportSql(backup) {
   const statements = ['PRAGMA defer_foreign_keys=ON;'];
   for (const [table, columns] of Object.entries(targetTables)) for (const row of tables[table]) {
     if (!exactKeys(row, columns)) throw new Error('target_shape_mismatch');
-    statements.push('INSERT INTO ' + table + ' (' + columns.join(',') + ') VALUES (' + columns.map(column => literal(row[column])).join(',') + ');');
+    const statement = 'INSERT INTO ' + table + ' (' + columns.join(',') + ') VALUES (' + columns.map(column => literal(row[column])).join(',') + ');';
+    if (Buffer.byteLength(statement) > 100_000) throw new Error('sql_statement_budget_exceeded');
+    statements.push(statement);
   }
   return statements.join('\n') + '\n';
 }
 
 export function restoreBackup(backup, admissions, epoch) {
   const data = verifyBackup(backup);
+  if (data.tables.user_heads.some(row => row.epoch === epoch) || data.tables.migration_fences.some(row => row.epoch === epoch))
+    throw new Error('recovery_epoch_reused');
   const users = new Set(data.tables.user_heads.map(row => row.user_id));
   const key = row => canonical([row.issuer, row.subject, row.channel]);
   const current = new Map();
@@ -306,6 +381,8 @@ export function restoreBackup(backup, admissions, epoch) {
     ...data.tables,
     admissions: [...current.values()],
     user_heads: data.tables.user_heads.map(row => ({ ...row, epoch: requiredText(epoch) })),
+    migration_fences: [...data.tables.migration_fences,
+      ...data.tables.user_heads.map(row => ({ user_id: row.user_id, epoch, released_at: null, evidence_sha256: null }))],
     item_subscriptions: data.tables.item_subscriptions.map(row => ({ ...row, enabled: 0, generation: row.generation + 1 })),
   };
 }
@@ -313,30 +390,48 @@ export function restoreBackup(backup, admissions, epoch) {
 async function readJson(path) { return JSON.parse(await readFile(path, 'utf8')); }
 async function writeJson(path, output) { await writeFile(path, JSON.stringify(output), { flag: 'wx', mode: 0o600 }); }
 
-async function run([command, source, target, input, ...excess]) {
+async function run([command, source, target, input, option, ...excess]) {
   if (!source || !target || excess.length) throw new Error('expected_command_source_target');
-  if (command === 'convert') {
-    if (!input) throw new Error('explicit_evaluation_instant_required');
+  if (command === 'convert' && input && option === undefined) {
     const { tables, ...audit } = convertLegacy(await readJson(source), await readJson(source + '.manifest.json'), { epoch: randomUUID(), at: input });
     const database = await createEmptyDatabase(target);
     try { writeTables(database, tables); } finally { database.close(); }
     await writeJson(target + '.manifest.json', { ...audit, counts: counts(tables), table_digests: tableDigests(tables) });
+  } else if (command === 'stage' && input && option === undefined) {
+    const staged = stageCutover(await readJson(source), { epoch: randomUUID(), at: input });
+    const database = await createEmptyDatabase(target);
+    try { writeTables(database, staged.tables); } finally { database.close(); }
+    await writeJson(target + '.findings.json', staged.findings);
+  } else if (['assess', 'assess-recovery', 'release', 'release-recovery'].includes(command) && input
+      && (option || command === 'assess-recovery')) {
+    const dossier = await readJson(source);
+    const candidate = await readJson(input);
+    const signoff = command.startsWith('release') ? await readJson(option) : null;
+    const check = command.endsWith('recovery')
+      ? compareRecovery(dossier, candidate)
+      : compareCutover(dossier, candidate, signoff?.evaluated_at ?? option);
+    if (!signoff) await writeJson(target, check);
+    else {
+      const tables = releaseFences(verifyBackup(candidate).tables, check, signoff, new Date().toISOString());
+      await writeJson(target, createBackup(tables));
+    }
   } else if (command === 'backup' && input === undefined) {
     const database = new DatabaseSync(source, { readOnly: true });
     try { await writeJson(target, createBackup(readConsistent(database))); } finally { database.close(); }
   } else if (command === 'sql' && input === undefined) {
     await writeFile(target, d1ImportSql(await readJson(source)), { flag: 'wx', mode: 0o600 });
-  } else if (command === 'restore' && input) {
+  } else if (command === 'restore' && input && option === undefined) {
     const tables = restoreBackup(await readJson(source), await readJson(input), randomUUID());
     const database = await createEmptyDatabase(target);
     try { writeTables(database, tables); } finally { database.close(); }
-  } else throw new Error('expected_convert_backup_sql_or_restore');
+  } else throw new Error('unknown_transfer_command');
   console.log(JSON.stringify({ status: 'ok', operation: command }));
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  await run(process.argv.slice(2)).catch(() => {
-    console.error(JSON.stringify({ status: 'failed', code: 'cloudflare_transfer_failed' }));
+  await run(process.argv.slice(2)).catch(error => {
+    const code = /^[a-z][a-z0-9_]{2,79}$/u.test(error.message) ? error.message : 'cloudflare_transfer_failed';
+    console.error(JSON.stringify({ status: 'failed', code }));
     process.exitCode = 1;
   });
 }

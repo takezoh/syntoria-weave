@@ -84,10 +84,10 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
           return reply.body === null ? new Response(null, { status: reply.status, headers: privateHeaders }) : json(reply.body, reply.status);
         }
         if (url.pathname === '/api/session' && request.method === 'GET') {
-          await store.head();
+          const head = await store.head();
           return json({
             account_scope: await accessFingerprint('web-account', admission.user),
-            csrf_token: await accessFingerprint('web-csrf', identity.assertion), can_write: canWrite,
+            csrf_token: await accessFingerprint('web-csrf', identity.assertion), can_write: canWrite && !head.write_fenced,
           });
         }
         if (url.pathname === '/api/items' && request.method === 'POST') {

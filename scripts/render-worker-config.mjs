@@ -36,7 +36,7 @@ try {
   settings.name = config.name;
   settings.vars = {
     APP_ORIGIN: config.appOrigin, MCP_ORIGIN: config.mcpOrigin, MCP_AUTHORIZATION_SERVER: config.authorizationServer,
-    ACCESS_ISSUER: config.accessIssuer, WEB_AUDIENCE: config.webAudience, MCP_AUDIENCE: config.mcpAudience, WRITE_MODE: 'blocked',
+    ACCESS_ISSUER: config.accessIssuer, WEB_AUDIENCE: config.webAudience, MCP_AUDIENCE: config.mcpAudience, WRITE_MODE: 'blocked', ITEM_DLQ_NAME: config.deadLetterQueue,
   };
   settings.routes = [web, mcp].map(pattern => ({ pattern, custom_domain: true }));
   settings.d1_databases[0].database_name = config.databaseName;

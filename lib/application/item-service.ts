@@ -2,6 +2,7 @@ import { decodeChangeCursor, encodeChangeCursor } from '../data/model/change-cur
 import { itemDeltaKey } from '../data/model/item-history';
 import { ActionError, canonical, exact, fail, id, instant, object } from '../domain/core';
 import { evaluateItemPerspective, planItemChange, planItemUndo } from '../domain/item';
+import { assertItemCollectionBudget, MAX_ITEM_CHANGES, MAX_ITEM_RECEIPT_BYTES, serializedItemBytes } from '../domain/item-budget';
 import type { ItemReceipt } from '../data/types';
 import type { ItemAdmission, UserItemStore } from './item-ports';
 
@@ -47,24 +48,35 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
       fail('legacy_operation_id', 'Check the preserved legacy receipt before retrying.', 409);
     const undoOf = undo ? id(args.undo_of) : null;
     const target = undoOf === null ? null : await store.receipt(undoOf);
-    if (undo && (!target || target.receipt.undo_of !== null))
-      fail('not_undoable', 'This operation cannot be undone.', 409);
+    const legacy = undoOf !== null && target === null ? await store.legacyUndo(undoOf) : null;
+    if (undo && (target ? target.receipt.undo_of !== null || target.receipt.legacy_undo_of !== undefined : !legacy?.plan))
+      fail('not_undoable', legacy ? 'Legacy Undo disposition: ' + legacy.disposition : 'This operation cannot be undone.', 409);
     const body = undo ? null : object(args.change);
     const createdItem = target?.receipt.changes.find(delta => delta.table === 'items' && delta.before === null);
     const createdItemId = createdItem?.table === 'items' ? createdItem.after?.id : undefined;
     const postItem = body?.kind === 'post_thread' ? id(body.item_id)
       : target?.receipt.changes.find(delta => delta.table === 'posts')?.after?.item_id ?? createdItemId;
-    const { head, snapshot, targetVersions, alreadyUndone } = await store.snapshot(postItem, target?.receipt);
+    const { head, snapshot, targetVersions, alreadyUndone } = await store.snapshot(postItem, target?.receipt, legacy ? undoOf! : undefined);
     const replay = await store.receipt(operation);
     if (replay !== null) return matchesReplay(replay, payload);
+    if (head.write_fenced) fail('cutover_blocked', 'This database has not passed cutover reconciliation.', 503);
     if (head.revision !== revision) return conflict();
     const timestamp = now();
     const context = { revision: revision + 1, now: timestamp, actor: admission.actor };
-    const changes = target ? planUndo() : planItemChange(snapshot, body, context);
+    const changes = undo ? planUndo() : planItemChange(snapshot, body, context);
+    assertItemCollectionBudget(snapshot, changes);
+    for (const change of changes) {
+      if (change.table !== 'items' || !change.before) continue;
+      if ((!change.after || change.before.type !== change.after.type)
+          && await store.legacyLink(change.before.id, change.after !== null))
+        fail('legacy_collaboration_conflict', 'A linked legacy collaboration requires resolution before this change.', 409);
+    }
     const receipt = {
-      operation_id: operation, revision: context.revision, actor: admission.actor, committed_at: timestamp, undo_of: undoOf, changes,
+      operation_id: operation, revision: context.revision, actor: admission.actor, committed_at: timestamp, undo_of: legacy ? null : undoOf, ...(legacy ? { legacy_undo_of: undoOf! } : {}), changes,
     };
-    if (changes.length > 16 || new TextEncoder().encode(JSON.stringify(receipt)).length > 1_000_000)
+    const encoder = new TextEncoder();
+    const receiptBytes = serializedItemBytes(receipt);
+    if (changes.length > MAX_ITEM_CHANGES || receiptBytes > MAX_ITEM_RECEIPT_BYTES || receiptBytes + encoder.encode(payload).length > 1_900_000)
       fail('change_too_large', 'The operation exceeds the atomic write budget.', 413);
     try {
       await store.commit({ expected: head, stored: { payload, receipt } });
@@ -82,18 +94,24 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
         const result = matchesReplay(won, payload);
         return result;
       }
+      if (current.write_fenced) fail('cutover_blocked', 'This database has not passed cutover reconciliation.', 503);
       if (current.revision !== revision || current.epoch !== head.epoch) return conflict();
       return fail('outcome_unknown', 'Retain the exact request for receipt lookup and replay.', 503);
     }
     return receipt;
 
     function planUndo() {
-      if (!target || alreadyUndone) fail('not_undoable', 'This operation cannot be undone.', 409);
-      const latest = new Set(targetVersions);
-      if (target.receipt.changes.some(delta => !latest.has(delta.table + ':' + itemDeltaKey(delta))))
-        fail('undo_conflict', 'A later operation changed this record.', 409);
+      if (alreadyUndone) fail('not_undoable', 'This operation cannot be undone.', 409);
+      if (target) {
+        const latest = new Set(targetVersions);
+        if (target.receipt.changes.some(delta => !latest.has(delta.table + ':' + itemDeltaKey(delta))))
+          fail('undo_conflict', 'A later operation changed this record.', 409);
+      }
+      const plan = legacy?.plan;
+      if (plan?.references.some(reference => canonical(snapshot.items.find(row => row.id === reference.id) ?? null) !== canonical(reference)))
+        fail('undo_conflict', 'A referenced Item changed after migration.', 409);
       try {
-        return planItemUndo(snapshot, target.receipt.changes, context);
+        return planItemUndo(snapshot, target?.receipt.changes ?? plan!.changes, context);
       } catch (error) {
         if (error instanceof ActionError) fail('undo_conflict', 'Undo would invalidate a later change.', 409);
         throw error;
@@ -155,7 +173,8 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
       const legacy = await store.legacyReceipt(key);
       if (!legacy) return { status: 'unknown' };
       if (legacy.payload !== args.legacy_canonical_payload) fail('operation_id_reused', 'The preserved payload does not match.', 409);
-      return { status: 'committed', legacy_result: legacy.result };
+      return { status: 'committed', legacy_result: legacy.result,
+        undo_disposition: (await store.legacyUndo(key))?.disposition ?? 'archive_only' };
     }
     return { status: 'unknown' };
   }
@@ -169,8 +188,17 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
       case 'list_item_thread': {
         exact(args, ['item_id', 'after_id', 'limit']);
         const limit = args.limit === undefined ? 25 : integer(args.limit, 1, 50);
-        const posts = await store.thread(id(args.item_id), args.after_id === undefined ? '' : id(args.after_id), limit + 1);
-        return { posts: posts.slice(0, limit), next_id: posts.length > limit ? posts[limit - 1].id : null };
+        const { posts, legacy_collaborations } = await store.thread(id(args.item_id), args.after_id === undefined ? '' : id(args.after_id), limit + 1);
+        return { legacy_collaborations, posts: posts.slice(0, limit), next_id: posts.length > limit ? posts[limit - 1].id : null };
+      }
+      case 'get_legacy_collaboration': {
+        exact(args, ['id', 'before_revision', 'limit']);
+        const before = args.before_revision === undefined ? null : integer(args.before_revision, 1, Number.MAX_SAFE_INTEGER);
+        const limit = args.limit === undefined ? 10 : integer(args.limit, 1, 20);
+        const result = await store.legacyCollaboration(id(args.id), before, limit + 1);
+        if (!result) fail('not_found', 'Legacy collaboration does not exist.', 404);
+        const page = result.history.slice(0, limit) as { revision: number }[];
+        return { record: result.record, history: page, next_before_revision: result.history.length > limit ? page.at(-1)!.revision : null };
       }
       case 'list_item_perspectives': {
         exact(args, []);

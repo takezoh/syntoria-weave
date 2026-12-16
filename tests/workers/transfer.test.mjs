@@ -11,7 +11,7 @@ import { createPostgresActionStore, cursorScope } from '../../lib/adapters/postg
 import { issuePrincipal } from '../../lib/server/node/principal.ts';
 import { actionCall } from '../../lib/application/action-service.ts';
 import { postgresFixture } from '../helpers/postgres.mjs';
-import { convertLegacy } from '../../scripts/cloudflare-transfer.mjs';
+import { convertLegacy, createBackup, d1ImportSql, readTables } from '../../scripts/cloudflare-transfer.mjs';
 
 const execFile = promisify(execFileCallback);
 const at = '2026-12-16T09:00:00.000Z';
@@ -93,13 +93,17 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   await run('sql', backup, sql);
   const staged = new DatabaseSync(':memory:');
   t.after(() => staged.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql'])
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql'])
     staged.exec(await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   staged.exec('BEGIN');
   staged.exec(await readFile(sql, 'utf8'));
   assert.equal(staged.prepare('PRAGMA foreign_key_check').all().length, 0);
   staged.exec('COMMIT');
   assert.equal(JSON.parse(staged.prepare('SELECT body FROM items WHERE id=?').get(item).body).notes, exactNotes);
+  const large = readTables(staged);
+  const row = large.items.find(row => row.id === item);
+  row.body = JSON.stringify({ ...JSON.parse(row.body), notes: 'a'.repeat(65_536) });
+  assert.throws(() => d1ImportSql(createBackup(large)), /sql_statement_budget_exceeded/);
   await writeFile(ledger, '[]', { mode: 0o600 });
   await run('restore', backup, restored, ledger);
   const result = new DatabaseSync(restored, { readOnly: true });

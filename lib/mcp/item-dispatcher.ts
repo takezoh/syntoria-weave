@@ -42,6 +42,9 @@ const tools = [
     ...page, inbox: bool, snapshot_cursor: text,
   }),
   tool('list_item_thread', 'Read posts on an Item.', { ...page, item_id: uuid }, ['item_id']),
+  tool('get_legacy_collaboration', 'Read a preserved legacy proposal and its history.', {
+    id: uuid, before_revision: count, limit: { type: 'integer', minimum: 1, maximum: 20 },
+  }, ['id']),
   tool('list_item_perspectives', 'Read saved perspective definitions.', {}),
   tool('query_item_perspective', 'Evaluate a saved perspective at an optional explicit instant.', { id: uuid, at: text }, ['id']),
   tool('get_changes', 'Read committed Item operations after a snapshot or continuation cursor.', {

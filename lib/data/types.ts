@@ -290,5 +290,6 @@ export type ItemReceipt = Readonly<{
   actor: ItemActor;
   committed_at: string;
   undo_of: string | null;
+  legacy_undo_of?: string;
   changes: readonly ItemDelta[];
 }>;

@@ -17,7 +17,8 @@
     "ACCESS_ISSUER": "https://access.example.com",
     "WEB_AUDIENCE": "REPLACE_WEB_AUDIENCE",
     "MCP_AUDIENCE": "REPLACE_MCP_AUDIENCE",
-    "WRITE_MODE": "blocked"
+    "WRITE_MODE": "blocked",
+    "ITEM_DLQ_NAME": "item-changes-dead"
   },
   "routes": [
     { "pattern": "items.example.com", "custom_domain": true },
