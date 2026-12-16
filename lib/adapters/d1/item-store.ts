@@ -212,14 +212,6 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       ]);
       return rows.length ? { disposition: rows[0].disposition, plan: rows[0].body === null ? null : JSON.parse(rows[0].body) } : null;
     },
-    async hasImportedItemRestriction(item, conversion) {
-      const session = primary();
-      const [rows] = await scopedRead(session, [
-        session.prepare(`SELECT 1 FROM legacy_collaboration_links WHERE user_id=? AND legacy_item_id=?
-          AND (?=0 OR blocks_conversion=1) LIMIT 1`).bind(user, item, Number(conversion)),
-      ]);
-      return rows.length > 0;
-    },
     async history(after, through, limit, cutoff) {
       const session = primary();
       const [head, oldest, rows] = await scopedRead(session, [

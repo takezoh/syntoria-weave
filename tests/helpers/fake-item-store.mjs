@@ -40,7 +40,6 @@ export function createFakeItemStore() {
     },
     async receipt(operation) { return receipts.get(operation) ?? null; },
     async importedOperation() { return null; },
-    async hasImportedItemRestriction() { return false; },
     async history(after, through, limit, expiresBefore) {
       const history = [...receipts.values()].map(row => row.receipt);
       const oldest = history.find(row => row.revision > head.revision - 5000 &&

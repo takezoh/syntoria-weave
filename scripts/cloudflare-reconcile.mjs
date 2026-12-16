@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { canonical, instant } from '../lib/domain/core.ts';
+import { COLLABORATION_CHANGED } from '../lib/mcp/event-definitions.ts';
+import { excludedLegacyOperationalRecord } from './cloudflare-legacy-history.mjs';
 import { operationalColumns, operationalInventorySeal, operationalSchema } from './legacy-operational-inventory.mjs';
 
 const keyOf = (user, table, key) => canonical([user, table, key]);
@@ -87,7 +89,7 @@ export function assessOperationalInventory(source) {
     else if (row.expires_at > at) add('active_mcp_subscription', row.user_id, key);
   }
   for (const row of subscriptions.values()) {
-    if (row.generation < 1 || !['active', 'stopped'].includes(row.state) || (row.state === 'active' && !row.expires_at))
+    if (row.event_name !== COLLABORATION_CHANGED || row.generation < 1 || !['active', 'stopped'].includes(row.state) || (row.state === 'active' && !row.expires_at))
       add('unclassified_webhook_subscription', row.user_id, row.id);
     else if (row.state === 'active' && row.expires_at > at) add('active_webhook_subscription', row.user_id, row.id);
   }
@@ -117,16 +119,19 @@ export function assessOperationalInventory(source) {
 export function stageOperationalInventory(expected, source) {
   const { findings, records } = assessOperationalInventory(source);
   const [head] = expected.item_head;
+  const excluded = Object.fromEntries(Object.keys(operationalColumns).map(table => [table, 0]));
   for (const row of records) {
     if (row.user_id !== head.user_id) {
       findings.push({ code: 'operational_owner_missing', user: row.user_id, key: row.source_key, approval: false });
       continue;
     }
-    expected.legacy_records.push(row);
-    if (row.source_table === 'state.webhook_batches' && JSON.parse(row.body).revision > head.revision)
+    const body = JSON.parse(row.body);
+    if (excludedLegacyOperationalRecord(row.source_table, body)) excluded[row.source_table]++;
+    else expected.legacy_records.push(row);
+    if (row.source_table === 'state.webhook_batches' && body.revision > head.revision)
       findings.push({ code: 'operational_watermark_ahead', user: row.user_id, key: row.source_key, approval: false });
   }
-  return findings;
+  return { findings, excluded };
 }
 
 export function assessCutover(expected, candidate, findings) {
@@ -138,10 +143,6 @@ export function assessCutover(expected, candidate, findings) {
   for (const record of expected.legacy_undo_candidates) {
     if (['identity_change', 'catalog_or_assignment', 'unsupported_delta', 'atomic_budget', 'item_model_conflict'].includes(record.disposition))
       diffs.push({ code: 'legacy_undo_' + record.disposition, user: record.user_id, key: record.operation_id, approval: true });
-  }
-  for (const link of expected.legacy_collaboration_links) {
-    if (link.blocks_conversion)
-      diffs.push({ code: 'legacy_collaboration_read_only', user: link.user_id, key: link.collaboration_id, approval: true });
   }
   return diffs;
 }

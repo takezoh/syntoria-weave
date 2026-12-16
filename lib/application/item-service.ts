@@ -63,12 +63,6 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     const context = { revision: revision + 1, now: timestamp, actor: access.actor };
     const changes = undo ? planUndo() : planItemChange(snapshot, body, context);
     assertItemCollectionBudget(snapshot, changes);
-    for (const change of changes) {
-      if (change.table !== 'items' || !change.before) continue;
-      if ((!change.after || change.before.type !== change.after.type)
-          && await store.hasImportedItemRestriction(change.before.id, change.after !== null))
-        fail('legacy_collaboration_conflict', 'A linked legacy collaboration requires resolution before this change.', 409);
-    }
     const receipt = {
       operation_id: operation, revision: context.revision, actor: access.actor, committed_at: timestamp, undo_of: legacy ? null : undoOf, ...(legacy ? { legacy_undo_of: undoOf! } : {}), changes,
     };

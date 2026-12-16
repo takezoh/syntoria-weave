@@ -32,7 +32,6 @@ export interface ItemStore {
   snapshot(postItem?: string, undoTarget?: ItemReceipt, legacyUndoOf?: string): Promise<ItemMutationState>;
   receipt(operation: string): Promise<StoredItemReceipt | null>;
   importedOperation(operation: string): Promise<ImportedOperation | null>;
-  hasImportedItemRestriction(item: string, conversion: boolean): Promise<boolean>;
   history(after: number, through: number | null, limit: number, expiresBefore: string): Promise<ItemHistory>;
   commit(commit: ItemCommit): Promise<void>;
 }

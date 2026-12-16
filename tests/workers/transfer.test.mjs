@@ -110,7 +110,7 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   await run('sql', backup, sql);
   const staged = new DatabaseSync(':memory:');
   t.after(() => staged.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql'])
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql'])
     staged.exec(await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   staged.exec('BEGIN');
   staged.exec(await readFile(sql, 'utf8'));
@@ -145,7 +145,7 @@ test('D1 upgrade reserves existing archive IDs without replacing imported Undo p
   assert.throws(() => database.prepare('DELETE FROM item_head').run());
   const archive = database.prepare('INSERT INTO legacy_records VALUES (?,?,?,?)');
   archive.run(user, 'state.operations', item, '{}');
-  archive.run(user, 'state.operations', project, '{}');
+  archive.run(user, 'state.operations', project, JSON.stringify({ canonical_payload: '{"name":"apply_change","args":{"title":"propose_collaboration"}}', result: '{}' }));
   archive.run(user, 'state.collaboration_history', item, '{}');
   archive.run(user, 'state.collaboration_history', view, '{}');
   const candidate = database.prepare('INSERT INTO legacy_undo_candidates VALUES (?,?,?,?)');
@@ -155,6 +155,29 @@ test('D1 upgrade reserves existing archive IDs without replacing imported Undo p
     .map(row => [row.operation_id, row.disposition]), [
     [item, 'archive_only'], [project, 'convertible'], [view, 'collaboration_receipt'],
   ]);
+  const standalone = crypto.randomUUID(), compensation = crypto.randomUUID(), resultOnly = crypto.randomUUID();
+  archive.run(user, 'state.operations', standalone, JSON.stringify({ canonical_payload: '{"name":"update_collaboration"}', result: '{}' }));
+  archive.run(user, 'state.operations', compensation, JSON.stringify({ canonical_payload: '{"name":"undo_change"}', result: '{}', undo_of: standalone }));
+  archive.run(user, 'state.operations', resultOnly, JSON.stringify({ canonical_payload: '{"name":"apply_change"}', result: '{"collaboration_id":"synthetic"}' }));
+  for (const id of [standalone, compensation, resultOnly]) candidate.run(user, id, 'archive_only', null);
+  archive.run(user, 'state.collaborations', 'discarded-head', '{}');
+  archive.run(user, 'state.webhook_deliveries', 'discarded-delivery', '{}');
+  archive.run(user, 'state.mcp_subscriptions', 'assigned', '{"resource":"action-state://assigned"}');
+  archive.run(user, 'state.mcp_subscriptions', 'current', '{"resource":"action-state://current"}');
+  database.prepare("INSERT INTO legacy_collaboration_links VALUES (?, 'synthetic', ?, 1)").run(user, item);
+  database.prepare("INSERT INTO items VALUES (?, ?, 'action', NULL, NULL, 'completed', ?, 0, '{}')").run(user, item, '"title"');
+  database.prepare("INSERT INTO thread_posts VALUES (?, ?, ?, NULL, 1, '{}')").run(user, item, view);
+  database.prepare("INSERT INTO operation_receipts VALUES (?, ?, 1, '{}', 'actor', 'user', ?, NULL, '[]', NULL)").run(user, project, at);
+
+  database.exec(migration('0005_item_only_legacy_archive.sql'));
+  assert.equal(database.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE '%collaboration%'").get().n, 0);
+  assert.deepEqual(database.prepare('SELECT source_key FROM legacy_records ORDER BY source_key').all().map(row => row.source_key),
+    [project, 'current']);
+  assert.deepEqual(database.prepare('SELECT operation_id,disposition FROM legacy_undo_candidates ORDER BY operation_id').all()
+    .map(row => [row.operation_id, row.disposition]), [[project, 'convertible']]);
+  assert.equal(database.prepare('SELECT status FROM items').get().status, 'completed');
+  assert.equal(database.prepare('SELECT count(*) AS n FROM thread_posts').get().n, 1);
+  assert.equal(database.prepare('SELECT count(*) AS n FROM operation_receipts').get().n, 1);
 });
 
 
@@ -162,7 +185,7 @@ test('large bound transfers use separate batches and never authorize a failed st
   function fresh() {
     const database = new DatabaseSync(':memory:');
     t.after(() => database.close());
-    for (const name of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql'])
+    for (const name of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql'])
       database.exec(readFileSync(new URL('../../db/d1/migrations/' + name, import.meta.url), 'utf8'));
     return database;
   }

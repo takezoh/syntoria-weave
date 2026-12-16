@@ -20,7 +20,7 @@ const operation = '22222222-2222-4222-8222-222222222222';
 async function fixture(t, options = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql'])
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql'])
     sqlite.exec(readFileSync(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   sqlite.exec(`
     INSERT INTO item_head VALUES ('owner-a', 0, 'epoch-a');

@@ -1,5 +1,4 @@
 import { canonical, id } from '../lib/domain/core.ts';
-import { persistedCollaboration } from '../lib/domain/collaboration.ts';
 import { planItemUndo } from '../lib/domain/item.ts';
 import { undo, validateDelta } from '../lib/domain/operations.ts';
 
@@ -12,40 +11,49 @@ export function legacyActionView(item) {
   return legacyActionFields(item).action;
 }
 
-export function projectLegacyCollaboration(row) {
-  const value = persistedCollaboration(JSON.parse(row.body));
-  if (value.id !== row.id || value.action_id !== row.action_id || value.revision !== Number(row.revision))
-    throw new Error('collaboration_identity_mismatch');
-  const requiresDecision = value.progress === 'running' || value.progress === 'waiting' || value.stop_requested
-    || value.outcome === 'unknown' || (['pending', 'changes_requested', 'deferred', 'accepted'].includes(value.decision)
-      && value.progress === 'not_started');
-  return {
-    link: { user_id: row.user_id, collaboration_id: id(row.id), legacy_item_id: value.action_id,
-      blocks_conversion: Number(requiresDecision) },
-    requiresDecision,
-  };
-}
-
-export function validateOverlappingReceipts(operations, collaborationOperations) {
-  for (const operation of operations) {
-    const history = collaborationOperations.get(operation.operation_id);
-    if (!history) continue;
-    if (Number(operation.revision_after) !== Number(history.revision)
-        || typeof operation.canonical_payload !== 'string' || operation.canonical_payload !== history.canonical_payload
-        || !sameReceiptBody(operation.result, history.result) || !sameReceiptBody(operation.delta, history.delta)) {
-      throw new Error('legacy_receipt_mismatch');
-    }
+function receiptObject(encoded) {
+  try {
+    const value = JSON.parse(encoded);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {
+    // A malformed receipt cannot be classified safely.
   }
+  throw new Error('invalid_legacy_receipt');
 }
 
-function sameReceiptBody(left, right) {
-  if (typeof left !== 'string' || typeof right !== 'string') return false;
-  try { return canonical(JSON.parse(left)) === canonical(JSON.parse(right)); }
-  catch { return false; }
+export function isCollaborationReceipt(operation) {
+  const { name } = receiptObject(operation.canonical_payload);
+  return name === 'propose_collaboration' || name === 'update_collaboration'
+    || Object.hasOwn(receiptObject(operation.result), 'collaboration_id');
 }
 
-export function classifyLegacyUndo(rows, collaborationOperations, snapshot, items, now) {
-  const undone = new Set(rows.map(row => row.undo_of).filter(value => value !== null));
+export function excludedLegacyOperations(operations, collaborationHistory) {
+  const excluded = new Set(collaborationHistory.map(row => row.operation_id));
+  const undo = new Map();
+  for (const row of operations) {
+    if (!excluded.has(row.operation_id) && isCollaborationReceipt(row)) excluded.add(row.operation_id);
+    if (row.undo_of === null) continue;
+    if (!undo.has(row.undo_of)) undo.set(row.undo_of, []);
+    undo.get(row.undo_of).push(row.operation_id);
+  }
+  // The archive must not retain a compensating receipt that refers to an excluded operation.
+  for (const operation of excluded)
+    for (const reference of undo.get(operation) ?? []) excluded.add(reference);
+  return excluded;
+}
+
+export function excludedLegacyOperationalRecord(table, row) {
+  return ['state.webhook_subscriptions', 'state.webhook_batches', 'state.webhook_deliveries'].includes(table)
+    || (table === 'state.mcp_subscriptions' && row.resource === 'action-state://assigned');
+}
+
+export function excludedLegacyArchiveRecord({ source_table: table, body }) {
+  if (['state.collaborations', 'state.collaboration_history'].includes(table)) return true;
+  if (table === 'state.operations') return isCollaborationReceipt(receiptObject(body));
+  return excludedLegacyOperationalRecord(table, table === 'state.mcp_subscriptions' ? receiptObject(body) : {});
+}
+
+export function classifyLegacyUndo(rows, undone, snapshot, items, now) {
   const byItem = new Map(items.map(item => [item.id, item]));
   const make = (row, disposition, body = null) => ({
     user_id: row.user_id, operation_id: id(row.operation_id), disposition, body,
@@ -53,7 +61,6 @@ export function classifyLegacyUndo(rows, collaborationOperations, snapshot, item
 
   return rows.map(row => {
     if (row.undo_of !== null || undone.has(row.operation_id)) return make(row, 'already_compensated');
-    if (collaborationOperations.has(row.operation_id)) return make(row, 'collaboration_receipt');
     let delta;
     try {
       delta = JSON.parse(row.delta);

@@ -11,7 +11,7 @@ import { createPostgresActionStore, cursorScope } from '../../lib/adapters/postg
 import { issuePrincipal } from '../../lib/server/node/principal.ts';
 import { postgresFixture } from '../helpers/postgres.mjs';
 import { captureLegacyMigrationSource } from '../../scripts/legacy-operational-inventory.mjs';
-import { compareCutover, compareRecovery, createBackup, inspectLegacyRecord, readTables, restoreBackup, stageCutover, writeTables } from '../../scripts/cloudflare-transfer.mjs';
+import { compareCutover, compareRecovery, convertLegacy, createBackup, inspectLegacyRecord, readTables, restoreBackup, stageCutover, writeTables } from '../../scripts/cloudflare-transfer.mjs';
 import { releaseFences } from '../../scripts/cloudflare-reconcile.mjs';
 
 const at = '2026-12-16T09:00:00.000Z';
@@ -37,16 +37,16 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   });
   const item = created.actions[0].id;
   await invoke('apply_change', {
-    schemaVersion: 2, expectedRevision: 1, operationId: edit, kind: 'edit', payload: { id: item, title: 'After edit' },
+    schemaVersion: 2, expectedRevision: 1, operationId: edit, kind: 'edit', payload: { id: item, title: 'After edit', status: 'completed' },
   });
   const proposalOp = crypto.randomUUID();
-  const proposal = { title: 'Report', instructions: 'Synthetic', scope: 'Draft', outcome: 'Draft', exclusions: '', source: 'Test' };
+  const proposal = { title: 'Report', instructions: 'Collaboration-only marker', scope: 'Draft', outcome: 'Draft', exclusions: '', source: 'Test' };
   await invoke('propose_collaboration', { schemaVersion: 2, expectedRevision: 2, operationId: proposalOp, action_id: item, proposal });
   await pg.admin.query(`INSERT INTO state.mcp_subscriptions (user_id,connection_id,expires_at,resource)
     VALUES ($1,'inactive-connection','2000-01-01T00:00:00Z','action-state://current'), ($1,'inactive-connection','2000-01-01T00:00:00Z','action-state://assigned')`, [user]);
   await pg.admin.query(`INSERT INTO state.webhook_subscriptions
     (user_id,id,issuer,subject,client_id,connection_id,event_name,canonical_arguments,url,state,generation,secret_ciphertext)
-    VALUES ($1,'old-sub','https://legacy.example.test','fixture','client','connection','test','{}','https://receiver.example.test','stopped',2,'synthetic-ciphertext')`, [user]);
+    VALUES ($1,'old-sub','https://legacy.example.test','fixture','client','connection','collaboration_changed','{}','https://receiver.example.test','stopped',2,'synthetic-ciphertext')`, [user]);
   await pg.admin.query(`INSERT INTO state.webhook_batches
     (user_id,id,operation_id,revision,size,cursor,enqueue_state) VALUES ($1,'batch',$2,2,1,1,'enqueued')`, [user, edit]);
   await pg.admin.query(`INSERT INTO state.webhook_deliveries
@@ -73,18 +73,50 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   assert(mixedStage.tables.legacy_records.every(row => row.user_id === user));
   assert(source.transfer.tables['state.operations'].some(row => row.operation_id === proposalOp));
   assert(source.transfer.tables['state.collaboration_history'].some(row => row.operation_id === proposalOp));
-  for (const [field, different] of Object.entries({
-    revision: '99', canonical_payload: '{"inconsistent":true}', result: '{"inconsistent":true}', delta: '{"inconsistent":true}',
-  })) {
-    const conflictingReceipt = structuredClone(source);
-    const conflictingRow = conflictingReceipt.transfer.tables['state.collaboration_history'].find(row => row.operation_id === proposalOp);
-    conflictingRow[field] = different;
-    conflictingReceipt.manifest.sha256 = createHash('sha256').update(JSON.stringify(conflictingReceipt.transfer)).digest('hex');
-    assert.throws(() => stageCutover(conflictingReceipt, { epoch: 'import', at }), /legacy_receipt_mismatch/, field);
+  assert.equal(JSON.parse(stage.tables.items[0].body).status, 'completed');
+  assert.equal(JSON.stringify(stage.tables).includes('Collaboration-only marker'), false);
+  assert.equal(JSON.stringify(stage.tables).includes(proposalOp), false);
+  assert.equal(Object.hasOwn(stage.tables, 'legacy_collaboration_links'), false);
+  assert.equal(stage.excluded['state.operations'], 1);
+  assert.equal(stage.excluded['state.collaborations'], 1);
+  assert.equal(stage.excluded['state.collaboration_history'], 1);
+
+  assert.equal(stage.excluded['state.mcp_subscriptions'], 1);
+  assert.equal(stage.excluded['state.webhook_subscriptions'], 1);
+  assert.equal(stage.excluded['state.webhook_batches'], 1);
+  assert.equal(stage.excluded['state.webhook_deliveries'], 1);
+  assert.equal(stage.tables.legacy_records.filter(row => row.source_table === 'state.mcp_subscriptions').length, 1);
+  assert.equal(stage.tables.legacy_records.some(row => row.source_table.startsWith('state.webhook_')), false);
+  for (const marker of ['both', 'command', 'result', 'paired']) {
+    const variant = structuredClone(source);
+    const operation = variant.transfer.tables['state.operations'].find(row => row.operation_id === proposalOp);
+    if (marker !== 'paired') variant.transfer.tables['state.collaboration_history'] = [];
+    if (marker === 'command' || marker === 'paired') operation.result = '{"details":"Collaboration-only marker"}';
+    if (marker === 'result' || marker === 'paired') operation.canonical_payload = '{"name":"apply_change","args":{}}';
+    if (marker === 'paired') variant.transfer.tables['state.collaboration_history'][0].result = '{}';
+    variant.manifest.counts['state.collaboration_history'] = variant.transfer.tables['state.collaboration_history'].length;
+    variant.manifest.sha256 = createHash('sha256').update(JSON.stringify(variant.transfer)).digest('hex');
+    variant.inventory.sourceSha256 = variant.manifest.sha256;
+    const observed = stageCutover(variant, { epoch: 'import', at });
+    assert.equal(observed.excluded['state.operations'], 1, marker);
+    assert.equal(JSON.stringify(observed.tables).includes(proposalOp), false, marker);
+    assert.equal(JSON.stringify(observed.tables).includes('Collaboration-only marker'), false, marker);
+    assert.equal(observed.tables.item_head[0].revision, 3, marker);
   }
+  const dependent = structuredClone(source);
+  const compensation = crypto.randomUUID();
+  const operationsForReview = dependent.transfer.tables['state.operations'];
+  operationsForReview.push({ ...operationsForReview.find(row => row.operation_id === edit),
+    operation_id: compensation, undo_of: proposalOp, revision_before: '3', revision_after: '4' });
+  dependent.manifest.counts['state.operations']++;
+  dependent.manifest.sha256 = createHash('sha256').update(JSON.stringify(dependent.transfer)).digest('hex');
+  dependent.inventory.sourceSha256 = dependent.manifest.sha256;
+  const dependentStage = stageCutover(dependent, { epoch: 'import', at });
+  assert.equal(dependentStage.excluded['state.operations'], 2);
+  assert.equal(JSON.stringify(dependentStage.tables).includes(compensation), false);
+  assert.equal(dependentStage.tables.item_head[0].revision, 4);
   assert.equal(stage.findings.length, 0);
   assert.equal(stage.tables.thread_posts.length, 0);
-  assert.deepEqual(stage.tables.legacy_collaboration_links.map(row => [row.legacy_item_id, row.blocks_conversion]), [[item, 1]]);
   const undo = stage.tables.legacy_undo_candidates.find(row => row.operation_id === edit);
   assert.equal(undo.disposition, 'convertible');
   assert.equal(JSON.parse(undo.body).changes[0].before.title, 'Before edit');
@@ -92,13 +124,26 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
 
   const candidate = new DatabaseSync(':memory:');
   t.after(() => candidate.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql']) {
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql']) {
     candidate.exec(await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   }
   writeTables(candidate, stage.tables);
   const backup = createBackup(readTables(candidate));
+  assert.equal(backup.data.version, 4);
+  assert.throws(() => createBackup({ ...backup.data.tables, legacy_records: [
+    ...backup.data.tables.legacy_records,
+    { user_id: user, source_table: 'state.collaborations', source_key: proposalOp, body: '{}' },
+  ] }), /excluded_legacy_collaboration_data/);
+  assert.throws(() => createBackup({ ...backup.data.tables, legacy_records: [
+    ...backup.data.tables.legacy_records,
+    { user_id: user, source_table: 'state.operations', source_key: proposalOp,
+      body: JSON.stringify(source.transfer.tables['state.operations'].find(row => row.operation_id === proposalOp)) },
+  ] }), /excluded_legacy_collaboration_data/);
+  assert.throws(() => restoreBackup({ ...backup, data: { ...backup.data, version: 3 } },
+    { owner_id: user, credentials: [] }, 'stale'), /backup_manifest_mismatch/);
   const check = compareCutover(source, backup, at);
-  assert.deepEqual(check.findings.map(row => row.code).sort(), ['legacy_collaboration_read_only', 'legacy_undo_identity_change']);
+  assert.deepEqual(check.findings.map(row => row.code), ['legacy_undo_identity_change']);
+  assert.deepEqual(check.excluded, stage.excluded);
   assert.throws(() => releaseFences(stage.tables, check, { ...signoff(check), decisions: [] }, at), /cutover_blocked/);
   const approved = releaseFences(stage.tables, check, signoff(check), at);
   assert.equal(approved.migration_fences[0].released_at, at);
@@ -122,17 +167,13 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   };
   const thread = await rpc('list_item_thread', { item_id: item });
   assert.deepEqual(thread, { posts: [], next_id: null });
-  const archived = inspectLegacyRecord(backup, { collaboration: stage.tables.legacy_collaboration_links[0].collaboration_id });
-  assert.deepEqual(JSON.parse(archived.record.body).proposal, proposal);
-  assert.equal(archived.history.length, 1);
-  assert.equal(JSON.parse(archived.history[0].body).decision, 'pending');
+  assert.throws(() => inspectLegacyRecord(backup, { collaboration: proposalOp }), /invalid_legacy_record_selector/);
+  assert.deepEqual(await rpc('get_item_operation', { operation_id: proposalOp }), { status: 'unknown' });
   const undoArgs = { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 3, undo_of: edit };
   assert.equal((await rpc('undo_item_change', undoArgs)).error.code, 'cutover_blocked');
   const afterApproval = approved.migration_fences[0];
   candidate.prepare('UPDATE migration_fences SET released_at=?,evidence_sha256=? WHERE user_id=? AND epoch=?')
     .run(afterApproval.released_at, afterApproval.evidence_sha256, user, afterApproval.epoch);
-  assert.equal((await rpc('apply_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 3,
-    change: { kind: 'put_item', id: item, type: 'project' } })).error.code, 'legacy_collaboration_conflict');
   const reverted = await rpc('undo_item_change', undoArgs);
   assert.equal(reverted.legacy_undo_of, edit);
   assert.equal(reverted.changes[0].after.title, 'Before edit');
@@ -157,17 +198,25 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   unexpectedTable.inventory.census.push('state.unclassified');
   assert(compareCutover(unexpectedTable, backup, at).findings.some(row => row.code === 'unclassified_catalog_difference'));
   const corrupted = structuredClone(stage.tables);
-  corrupted.legacy_records = corrupted.legacy_records.filter(row => row.source_table !== 'state.webhook_deliveries');
+  corrupted.legacy_records = corrupted.legacy_records.filter(row => row.source_table !== 'state.mcp_subscriptions');
   const wrongTarget = compareCutover(source, createBackup(corrupted), at);
   assert(wrongTarget.findings.some(row => row.code === 'target_table_mismatch' && row.key === 'legacy_records'));
   assert.throws(() => releaseFences(corrupted, wrongTarget, signoff(wrongTarget), at), /cutover_blocked/);
 
+  // Former linkage does not constrain the Item; new Thread content remains a normal Item operation.
+  const converted = await rpc('apply_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 4,
+    change: { kind: 'put_item', id: item, type: 'project' } });
+  assert.equal(converted.changes[0].after.type, 'project');
+  const posted = await rpc('apply_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 5,
+    change: { kind: 'post_thread', id: crypto.randomUUID(), item_id: item, text: 'Independent Thread' } });
+  assert.equal(posted.changes[0].after.text, 'Independent Thread');
   const operations = readTables(candidate);
-  operations.item_subscriptions.push({ user_id: user, id: 'synthetic-new-sub', generation: 1, enabled: 1, after_revision: 3, receiver_id: 'fixture' });
+  assert.equal(operations.thread_posts.length, 1);
+  operations.item_subscriptions.push({ user_id: user, id: 'synthetic-new-sub', generation: 1, enabled: 1, after_revision: 5, receiver_id: 'fixture' });
   const unfinishedBackup = createBackup(operations);
   const unfinishedRestore = restoreBackup(unfinishedBackup, { owner_id: user, credentials: [] }, 'after-undo');
   const deliveryCheck = compareRecovery({
-    backup: unfinishedBackup, credential_ledger: { owner_id: user, credentials: [] }, observed_head: { user_id: user, revision: 4 },
+    backup: unfinishedBackup, credential_ledger: { owner_id: user, credentials: [] }, observed_head: { user_id: user, revision: 6 },
   }, createBackup(unfinishedRestore));
   assert.deepEqual(deliveryCheck.findings.map(row => row.code), ['recovery_delivery_unverified']);
   assert.throws(() => releaseFences(unfinishedRestore, deliveryCheck, { ...signoff(deliveryCheck), decisions: [] }, at), /cutover_blocked/);
@@ -182,4 +231,24 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   const tooNew = compareRecovery({ ...recovery, observed_head: { user_id: user, revision: 4 } }, createBackup(restored));
   assert.deepEqual(tooNew.findings.map(row => row.code), ['recovery_watermark_mismatch']);
   assert.throws(() => releaseFences(restored, tooNew, signoff(tooNew), at), /cutover_blocked/);
+
+  const newProposal = crypto.randomUUID(), adopt = crypto.randomUUID(), complete = crypto.randomUUID();
+  const newWork = await invoke('propose_collaboration', { schemaVersion: 2, expectedRevision: 3, operationId: newProposal,
+    action_id: null, proposal: { ...proposal, title: 'Adopted Item', instructions: 'Persisted Item notes', scope: 'Discarded proposal scope' } });
+  const adoption = await invoke('update_collaboration', { schemaVersion: 2, expectedRevision: 4, operationId: adopt,
+    id: newWork.result.collaboration_id, command: 'adopt', action_id: null, delegate: false, payload: { version: 1 } });
+  const adopted = adoption.result.changedIds[0];
+  await invoke('apply_change', { schemaVersion: 2, expectedRevision: 5, operationId: complete,
+    kind: 'edit', payload: { id: adopted, status: 'completed' } });
+  const latest = await capture();
+  const itemOnly = convertLegacy(latest.transfer, latest.manifest, { epoch: 'adopted', at });
+  const adoptedItem = JSON.parse(itemOnly.tables.items.find(row => row.id === adopted).body);
+  assert.equal(adoptedItem.status, 'completed');
+  assert.equal(adoptedItem.notes, 'Persisted Item notes');
+  assert.equal(itemOnly.tables.item_head[0].revision, 6);
+  assert.equal(itemOnly.excluded['state.operations'], 3);
+  for (const value of [newProposal, adopt, newWork.result.collaboration_id, 'Discarded proposal scope'])
+    assert.equal(JSON.stringify(itemOnly.tables).includes(value), false);
+  assert.equal(itemOnly.tables.legacy_undo_candidates.some(row => row.operation_id === complete), true);
+
 });

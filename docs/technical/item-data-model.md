@@ -48,7 +48,7 @@ A commit advances the store revision and saves changed records, record version m
 | Tags | `tags` holds definitions and their parent IDs. `tag_assignments` uses `(user_id, item_id, tag_id)` with owner-scoped foreign keys. |
 | Perspective | `perspectives` stores the definition body and its owner, ID, and revision. The domain validates the referenced Items and Tags. |
 | Receipt and event | `operation_receipts` stores the canonical request and deltas. `item_versions` records the most recent revision by entity key. `item_outbox` stores enqueuing state. `item_subscriptions`, `item_deliveries`, and `item_dead_letters` track delivery and redrive. |
-| Import archive and restrictions | `legacy_records` preserves source rows. `legacy_collaboration_links` and `legacy_undo_candidates` hold the derived restrictions, reserved operation IDs, and safe Undo plans used during ordinary Item operations. |
+| Import archive | `legacy_records` preserves the retained v10 rows. `legacy_undo_candidates` holds independent legacy operation IDs and safe Undo plans used during ordinary Item operations. |
 
 D1 retains source owner provenance in business, archive, and delivery keys. Foreign keys bind those records to the one owner and prevent importing unrelated rows. The pure transition code also checks compound cycles, lifecycle, and downstream references. The planner limits collection counts to 2,000 and a commit to 16 changed records or a 1,000,000-byte receipt. Large changes fail before commit.
 
@@ -56,7 +56,7 @@ D1 retains source owner provenance in business, archive, and delivery keys. Fore
 
 Import maps an Action and a Project to the same Item shape. Both retain their source ID. An ID collision between the source tables blocks import. A mixed-owner export blocks import. The converter maps project name to title, preserves the source ranks and Action fields, and records source rows separately. It converts a legacy Perspective filter to a query and compares the result against the source evaluator at a fixed instant. New writes accept query definitions. The evaluator handles version 1 definitions via the same query translation.
 
-Legacy Collaboration proposals and decisions stay in the archive, with their source history. The converter records unresolved proposals as Item conversion restrictions. It reserves old operation IDs to prevent reapplication and derives Undo plans only where it can compare the affected before and after state safely. Runtime receipt lookup identifies an imported ID with status `imported`. Inspect the original payload, result, or Collaboration in a private backup with the [offline transfer command](cloudflare-candidate.md#synthetic-migration-and-recovery).
+The Item migration keeps independent legacy operation receipts and reserves their operation IDs to prevent reapplication. It derives Undo plans only where it can compare the affected before and after state safely. Runtime receipt lookup identifies a retained legacy ID with status `imported`. The staging assessment reports the counts of excluded Collaboration records, operation receipts and notification rows. Inspect a retained operation's original payload and result in a private backup with the [offline transfer command](cloudflare-candidate.md#synthetic-migration-and-recovery).
 
 ## Effect boundaries
 

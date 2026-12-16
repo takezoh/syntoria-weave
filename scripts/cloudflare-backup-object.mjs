@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { verifyBackup } from './cloudflare-transfer.mjs';
 
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 const digest = /^[0-9a-f]{64}$/u;
@@ -10,6 +11,7 @@ async function putOnce(bucket, key, text) {
 }
 
 export async function publishBackupObject(bucket, backup) {
+  verifyBackup(backup);
   const payload = JSON.stringify(backup);
   const hash = sha256(payload);
   const prefix = 'logical/' + hash;
@@ -29,5 +31,7 @@ export async function readBackupObject(bucket, hash) {
     throw new Error('backup_object_manifest_mismatch');
   const payload = await object.text();
   if (sha256(payload) !== hash) throw new Error('backup_object_digest_mismatch');
-  return JSON.parse(payload);
+  const backup = JSON.parse(payload);
+  verifyBackup(backup);
+  return backup;
 }
