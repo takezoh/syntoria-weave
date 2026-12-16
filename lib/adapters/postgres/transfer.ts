@@ -17,6 +17,7 @@ const columns:Record<typeof transferTables[number],readonly string[]>={
  'state.client_names':['user_id','client_id','name','updated_at'],
  'identity.subjects':['issuer','subject','user_id','enabled'],
 };
+export {columns as transferColumns};
 export type Transfer=Readonly<{version:10;tables:Record<string,Record<string,unknown>[]>}>;
 export function transferDigest(value:Transfer){return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
 export async function assertTransferPrivilege(client:PoolClient){

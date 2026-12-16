@@ -113,9 +113,10 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
   const { issuer, subject, channel, version, canWrite, actor } = credential;
   const primary = () => db.withSession('first-primary');
   const headStatement = (session: D1DatabaseSession) =>
-    session.prepare(`SELECT h.revision, h.epoch, EXISTS(
-      SELECT 1 FROM migration_fences f WHERE f.user_id=h.user_id AND f.epoch=h.epoch AND f.released_at IS NULL
-    ) AS write_fenced FROM item_head h WHERE h.user_id=?`).bind(user);
+    session.prepare(`SELECT h.revision, h.epoch,
+      (f.epoch IS NOT NULL AND f.released_at IS NULL) AS write_fenced,
+      COALESCE(f.generation,0) AS fence_generation
+    FROM item_head h LEFT JOIN migration_fences f USING (user_id,epoch) WHERE h.user_id=?`).bind(user);
   const perspectiveStatement = (session: D1DatabaseSession) =>
     boundedBodies(session, 'perspectives', user);
 
@@ -233,13 +234,14 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       const guard = session.prepare(`INSERT INTO operation_receipts
         (user_id,operation_id,revision,canonical_payload,actor_id,actor_kind,committed_at,undo_of,delta)
         VALUES (?,?,COALESCE((SELECT h.revision+1 FROM item_head h CROSS JOIN item_credentials a
+          LEFT JOIN migration_fences f ON f.user_id=h.user_id AND f.epoch=h.epoch
           WHERE h.user_id=? AND h.revision=? AND h.epoch=? AND a.issuer=? AND a.subject=? AND a.channel=?
             AND a.version=? AND a.actor_id=? AND a.actor_kind=? AND a.enabled=1 AND a.can_write=1
-            AND unixepoch() < ? AND NOT EXISTS(
-              SELECT 1 FROM migration_fences f WHERE f.user_id=h.user_id AND f.epoch=h.epoch AND f.released_at IS NULL
-            )), -1),?,?,?,?,?,?)`)
+            AND unixepoch() < ? AND (f.epoch IS NULL OR f.released_at IS NOT NULL)
+            AND COALESCE(f.generation,0)=?), -1),?,?,?,?,?,?)`)
         .bind(user, receipt.operation_id, user, expected.revision, expected.epoch, issuer, subject, channel, version,
-          actor.id, actor.kind, expires, payload, actor.id, actor.kind, receipt.committed_at, receipt.undo_of, JSON.stringify(receipt.changes));
+          actor.id, actor.kind, expires, expected.fence_generation,
+          payload, actor.id, actor.kind, receipt.committed_at, receipt.undo_of, JSON.stringify(receipt.changes));
       const changes = receipt.changes;
       const writes = changes.map(change => itemStatement(session, user, change));
       if (changes.length) {

@@ -238,7 +238,7 @@ async function createEmptyDatabase(path) {
   await file.close();
   const database = new DatabaseSync(path);
   try {
-    for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql'])
+    for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql'])
       database.exec(await readFile(new URL('../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
     return database;
   } catch (error) {
@@ -305,6 +305,41 @@ export async function captureD1Backup(database) {
   const results = await session.batch(tables.map(([table, columns]) =>
     session.prepare('SELECT ' + columns.join(',') + ' FROM ' + table)));
   return createBackup(Object.fromEntries(tables.map(([table], index) => [table, sorted(results[index].results)])));
+}
+
+export async function readFencedD1Tables(session) {
+  const tables = emptyTables();
+  for (const [table, columns] of Object.entries(targetTables)) {
+    const keys = 'rowid AS transfer_rowid';
+    const widths = session.prepare('SELECT ' + keys + ', length(CAST(json_array(' + columns.join(',')
+      + ') AS BLOB)) AS bytes FROM ' + table + ' WHERE rowid>? ORDER BY rowid LIMIT 100');
+    const values = session.prepare('SELECT ' + keys + ',' + columns.join(',')
+      + ' FROM ' + table + ' WHERE rowid>? AND rowid<=? ORDER BY rowid');
+    let last = 0;
+    for (;;) {
+      const { results: sizes } = await widths.bind(last).all();
+      if (!sizes.length) break;
+      let bytes = 0;
+      const page = [];
+      for (const row of sizes) {
+        const width = row.bytes + 256;
+        if (width > D1_TRANSFER_BATCH_BYTES) throw new Error('d1_readback_row_too_large');
+        if (bytes + width > D1_TRANSFER_BATCH_BYTES) break;
+        bytes += width;
+        page.push(row.transfer_rowid);
+      }
+      const end = page.at(-1);
+      const { results } = await values.bind(last, end).all();
+      if (results.length !== page.length || results.some((row, index) => row.transfer_rowid !== page[index]))
+        throw new Error('d1_readback_mismatch');
+      for (const { transfer_rowid: ignored, ...row } of results) {
+        if (ignored <= last) throw new Error('d1_readback_mismatch');
+        tables[table].push(row);
+      }
+      last = end;
+    }
+  }
+  return createBackup(tables);
 }
 
 function assertSingleOwner(tables) {
@@ -502,12 +537,12 @@ function sameD1TransferRows(left, right) {
   return left.length === right.length && left.every((row, index) => canonical(row) === canonical(right[index]));
 }
 
-export async function applyD1Backup(database, backup) {
+export async function applyD1Backup(database, backup, { staged = false } = {}) {
   const tables = verifyBackup(backup).tables;
   const session = database.withSession('first-primary');
   const transferBytes = Object.values(tables).reduce(
     (total, rows) => total + rows.reduce((sum, row) => sum + transferRowBytes(row), 0), 0);
-  if (transferBytes > D1_TRANSFER_BATCH_BYTES) return stageD1Backup(session, tables);
+  if (staged || transferBytes > D1_TRANSFER_BATCH_BYTES) return stageD1Backup(session, tables);
   const statements = [
     session.prepare('PRAGMA defer_foreign_keys=ON'),
     session.prepare(emptyTargetGuard),

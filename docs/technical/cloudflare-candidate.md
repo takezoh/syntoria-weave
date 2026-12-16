@@ -66,6 +66,8 @@ Restore takes a private current credential ledger separately from the backup. Th
 
 ## Cutover reconciliation
 
+Use the [operator cutover commands](cloudflare-cutover.md) for scoped capture, staged D1 import, live assessment and checked fence changes. Migration 0007 adds an operational fence generation to reject an approval issued before re-fencing. A fresh v5 backup or restore keeps business data and the recorded fence state. A restoration rotates the epoch and starts a new generation.
+
 Capture the legacy export and its four operational ledger tables in the same read-only PostgreSQL snapshot. The capture records the schema census, keyed rows and seals. It excludes session and login-attempt contents, callback destinations, secret fields and delivery payloads. The loopback-only capture command is `pnpm db:worker:capture:local SOURCE.json`. A fresh hosted capture requires an authorized snapshot reader. Use private paths for all outputs.
 
 ```sh

@@ -3,6 +3,13 @@ import {readFile,readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+export async function readMigrationSource(directory:string,file:string,files:readonly string[]) {
+ const sql=await readFile(resolve(directory,file),'utf8');
+ const companion=file.replace(/\.sql$/,'.mjs');
+ const companionCode=files.includes(companion)?await readFile(resolve(directory,companion),'utf8'):null;
+ const hash=createHash('sha256').update(companionCode===null?sql:sql+'\0'+companionCode).digest('hex');
+ return {sql,companion:companionCode===null?null:companion,hash};
+}
 /** A separate migrator connection serializes the checksummed journal and transactional DDL. */
 export async function migrate(pool:Pool,directory:string) {
  const client=await pool.connect();
@@ -10,19 +17,17 @@ export async function migrate(pool:Pool,directory:string) {
   await client.query('BEGIN');
   await client.query('SELECT pg_advisory_xact_lock(7247027267111031::bigint)');
   await client.query('CREATE TABLE IF NOT EXISTS public.schema_migrations(version text PRIMARY KEY,checksum text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())');
-  const files=(await readdir(directory)).filter(x=>/^\d+_[a-z_]+\.sql$/.test(x)).sort();
-  for(const file of files){
-   const sql=await readFile(resolve(directory,file),'utf8');
-   const companion=file.replace(/\.sql$/,'.mjs');
-   const companionCode=(await readdir(directory)).includes(companion)?await readFile(resolve(directory,companion),'utf8'):null;
-   const hash=createHash('sha256').update(companionCode===null?sql:sql+'\0'+companionCode).digest('hex');
+  const files=await readdir(directory);
+  const migrations=files.filter(x=>/^\d+_[a-z_]+\.sql$/.test(x)).sort();
+  for(const file of migrations){
+   const {sql,companion,hash}=await readMigrationSource(directory,file,files);
    const prior=(await client.query('SELECT checksum FROM public.schema_migrations WHERE version=$1',[file])).rows[0];
    if(prior){if(prior.checksum!==hash)throw new Error('Applied migration checksum differs: '+file);continue;}
    // The successor performs metadata expansion without requiring a privileged role.
    // Preserve and verify the historical checksum when it was already applied.
-   if(file==='0007_action_metadata_text.sql'&&files.includes('0009_application_user_scope.sql'))continue;
+   if(file==='0007_action_metadata_text.sql'&&migrations.includes('0009_application_user_scope.sql'))continue;
    await client.query(sql);
-   if(companionCode!==null){const step=await import(pathToFileURL(resolve(directory,companion)).href) as {apply(connection:typeof client):Promise<void>};await step.apply(client);}
+   if(companion!==null){const step=await import(pathToFileURL(resolve(directory,companion)).href) as {apply(connection:typeof client):Promise<void>};await step.apply(client);}
    await client.query('INSERT INTO public.schema_migrations(version,checksum) VALUES($1,$2)',[file,hash]);
   }
   await client.query('COMMIT');

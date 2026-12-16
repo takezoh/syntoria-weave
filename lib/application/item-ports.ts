@@ -1,6 +1,6 @@
 import type { Item, ItemActor, ItemPerspective, ItemReceipt, ItemSnapshot, ItemThreadPost } from '../data/types';
 
-export type ItemHead = Readonly<{ revision: number; epoch: string; write_fenced: number }>;
+export type ItemHead = Readonly<{ revision: number; epoch: string; write_fenced: number; fence_generation: number }>;
 export type StoredItemReceipt = Readonly<{ payload: string; receipt: ItemReceipt }>;
 export type ItemAccess = Readonly<{ canWrite: boolean; actor: ItemActor }>;
 export type ItemPage = Readonly<{

@@ -25,10 +25,11 @@ export function operationalInventorySeal(tables) {
 
 const instantText = value => new Date(value).toISOString();
 
-export async function captureLegacyMigrationSource(pool) {
+export async function captureLegacyMigrationSource(pool, { verify } = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    await verify?.(client);
     const transfer = await readExportSnapshot(client);
     const sourceSha256 = transferDigest(transfer);
     const census = await client.query(`SELECT table_schema || '.' || table_name AS name FROM information_schema.tables

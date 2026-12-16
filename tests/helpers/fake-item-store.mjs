@@ -2,7 +2,7 @@ import { itemDeltaKey } from '../../lib/data/model/item-history.ts';
 import { fail } from '../../lib/domain/values.ts';
 
 export function createFakeItemStore() {
-  let head = { revision: 0, epoch: 'test-epoch', write_fenced: 0 };
+  let head = { revision: 0, epoch: 'test-epoch', write_fenced: 0, fence_generation: 0 };
   let snapshot = { items: [], posts: [], tags: [], assignments: [], perspectives: [] };
   const receipts = new Map();
   const importedOperations = new Set();
@@ -50,8 +50,9 @@ export function createFakeItemStore() {
     },
     async commit({ expected, stored }) {
       const { receipt } = stored;
-      if (head.revision !== expected.revision || head.epoch !== expected.epoch || head.write_fenced ||
-          receipts.has(receipt.operation_id)) throw new Error('Commit guard rejected the write.');
+      if (head.revision !== expected.revision || head.epoch !== expected.epoch || head.write_fenced
+          || head.fence_generation !== expected.fence_generation || receipts.has(receipt.operation_id))
+        throw new Error('Commit guard rejected the write.');
       if (failure === 'rollback') {
         failure = undefined;
         throw new Error('Synthetic failure before commit.');

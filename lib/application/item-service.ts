@@ -86,7 +86,8 @@ export function createItemService({ store, access, now, changeScope, storeScope 
         return result;
       }
       if (current.write_fenced) fail('cutover_blocked', 'This database has not passed cutover reconciliation.', 503);
-      if (current.revision !== revision || current.epoch !== head.epoch) return conflict();
+      if (current.revision !== revision || current.epoch !== head.epoch || current.fence_generation !== head.fence_generation)
+        return conflict();
       return fail('outcome_unknown', 'Retain the exact request for receipt lookup and replay.', 503);
     }
     return receipt;
