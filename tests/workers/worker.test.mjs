@@ -394,3 +394,65 @@ test('the Bot uses Cloudflare service credentials without synthesizing a Bearer 
   assert.deepEqual(headers, { authorization: null, 'cf-access-client-id': clientId, 'cf-access-client-secret': clientSecret });
   assert.throws(() => createMcpItemReader(origin + '/mcp', { clientId, clientSecret: '' }), /credential/);
 });
+
+test('Remote MCP opens the Item app and links its resource without a write', async t => {
+  const html = '<!doctype html><title>Items</title>';
+  const { request, mcp, sqlite } = await fixture(t, { itemAppHtml: html });
+  const call = async (method, params = {}) => {
+    const response = await request('/mcp', { headers: { authorization: 'Bearer ' + mcp },
+      body: { jsonrpc: '2.0', id: 1, method, params } });
+    return (await response.json()).result;
+  };
+  assert.deepEqual((await call('initialize')).capabilities.resources, {});
+  const list = await call('tools/list');
+  const open = list.tools.find(tool => tool.name === 'open_items');
+  const uri = open._meta.ui.resourceUri;
+  assert.equal(open.annotations.readOnlyHint, true);
+  assert.ok((await call('resources/list')).resources.some(resource => resource.uri === uri));
+  const resource = (await call('resources/read', { uri })).contents[0];
+  assert.equal(resource.mimeType, 'text/html;profile=mcp-app');
+  assert.equal(resource.text, html);
+  assert.deepEqual(resource._meta.ui.csp.connectDomains, []);
+  const view = await call('tools/call', { name: 'open_items', arguments: {} });
+  assert.equal(view.structuredContent.revision, 0);
+  const wrongScope = await call('tools/call', { name: 'apply_item_change', arguments: {
+    schemaVersion: 2, operation_id: operation, expected_revision: 0, account_scope: 'other-account',
+    change: { kind: 'put_item', id: item, title: 'Must not write' },
+  } });
+  assert.equal(wrongScope.structuredContent.error.code, 'account_changed');
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM operation_receipts').get().count, 0);
+});
+
+test('modern SSE announces only authenticated Item state and stops when admission changes', async t => {
+  const { request, mcp, sqlite, rpc } = await fixture(t, { itemStreamInterval: 5 });
+  const method = 'subscriptions/listen';
+  const response = await request('/mcp', {
+    headers: { authorization: 'Bearer ' + mcp, accept: 'application/json, text/event-stream',
+      'mcp-protocol-version': '2026-07-28', 'mcp-method': method },
+    body: { jsonrpc: '2.0', id: 12, method, params: {
+      _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} },
+      notifications: { resourceSubscriptions: ['item-state://current', 'action-state://assigned'] },
+    } },
+  });
+  assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+  const reader = response.body.getReader();
+  t.after(() => reader.cancel());
+  const decoder = new TextDecoder();
+  const read = async () => {
+    const frame = decoder.decode((await reader.read()).value);
+    assert.doesNotMatch(frame, /^id:/m);
+    return JSON.parse(frame.split('\n').find(line => line.startsWith('data: ')).slice(6));
+  };
+  const ack = await read();
+  assert.equal(ack.method, 'notifications/subscriptions/acknowledged');
+  assert.deepEqual(ack.params.notifications, { resourceSubscriptions: ['item-state://current'] });
+  assert.equal((await read()).params._meta.revision, 0);
+  await rpc('apply_item_change', { schemaVersion: 2, operation_id: operation, expected_revision: 0,
+    change: { kind: 'put_item', id: item, title: 'Synthetic update' } });
+  const hint = await read();
+  assert.equal(hint.params.uri, 'item-state://current');
+  assert.equal(hint.params._meta.revision, 1);
+  assert.equal(hint.params._meta['io.modelcontextprotocol/subscriptionId'], 12);
+  sqlite.exec("UPDATE admissions SET enabled=0, version=2 WHERE subject='alice-mcp'");
+  assert.equal((await reader.read()).done, true);
+});

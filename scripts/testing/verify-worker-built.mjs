@@ -28,7 +28,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
     { type: 'ESModule', path: out + 'fixture.mjs', contents: `
       import { createItemWorker } from './index.mjs';
       const keys = () => crypto.subtle.importKey('jwk', ${JSON.stringify(jwk)}, {name:'RSASSA-PKCS1-v1_5', hash:'SHA-256'}, false, ['verify']);
-      export default createItemWorker({ keys, now: () => '2026-12-16T09:00:00.000Z' });
+      export default createItemWorker({ keys, now: () => '2026-12-16T09:00:00.000Z', itemStreamInterval: 20 });
     ` },
     { type: 'ESModule', path: out + 'index.mjs', contents: bundle },
   ];
@@ -52,7 +52,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
     },
   };
   const mf = new Miniflare(convertV4MiniflareOptions({
-    workers: [{ ...common, name: 'items-a' }, { ...common, name: 'items-b' },
+    workers: [{ ...common, name: 'items-a' }, { ...common, name: 'items-b' }, { ...common, name: 'items-observer' },
       { ...common, name: 'items-restored', d1Databases: { DATA: 'synthetic-restored-d1' } },
       { ...common, name: 'items-bound', d1Databases: { DATA: 'synthetic-bound-d1' } }],
     host: '127.0.0.1',
@@ -94,6 +94,48 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
     assert.equal(response.status, 200);
     return (await response.json()).result.structuredContent;
   }
+  const observer = await mf.getWorker('items-observer');
+  const message = async (method, params) => {
+    const response = await observer.fetch(origin + '/mcp', {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + jwtA },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 5, method, params }),
+    });
+    return (await response.json()).result;
+  };
+  const open = (await message('tools/list', {})).tools.find(tool => tool.name === 'open_items');
+  assert.equal(open._meta.ui.resourceUri, 'ui://action-tools/items');
+  const [app] = (await message('resources/read', { uri: open._meta.ui.resourceUri })).contents;
+  assert.equal(app.mimeType, 'text/html;profile=mcp-app');
+  assert.match(app.text, /ui\/initialize/);
+  assert.doesNotMatch(app.text, /<script[^>]* src=|<link[^>]* href=/i);
+  assert.deepEqual(app._meta.ui.csp.connectDomains, []);
+  const stream = await observer.fetch(origin + '/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + jwtA,
+      accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2026-07-28',
+      'mcp-method': 'subscriptions/listen' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'subscriptions/listen', params: {
+      _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} },
+      notifications: { resourceSubscriptions: ['item-state://current'] },
+    } }),
+  });
+  assert.match(stream.headers.get('content-type'), /^text\/event-stream/);
+  const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+  t.after(() => reader.cancel());
+  let received = '';
+  const frame = async () => {
+    while (!received.includes('\n\n')) {
+      const part = await reader.read();
+      assert.ok(!part.done, 'SSE ended before a complete frame');
+      received += part.value;
+    }
+    const end = received.indexOf('\n\n');
+    const encoded = received.slice(0, end);
+    received = received.slice(end + 2);
+    return JSON.parse(encoded.split('\n').find(line => line.startsWith('data: ')).slice(6));
+  };
+  assert.equal((await frame()).method, 'notifications/subscriptions/acknowledged');
+  assert.equal((await frame()).params._meta.revision, 0);
   const change = (operation_id, id, expected_revision = 0) => ({ operation_id, schemaVersion: 2, expected_revision,
     change: { kind: 'put_item', id, title: 'Synthetic title', notes: 'NUL\0 emoji 🪴 lone \ud800\n' } });
   const contenders = [change(opA, firstId), change(opB, secondId)];
@@ -103,6 +145,10 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.equal(results[1 - winner].error.code, 'revision_conflict');
   assert.deepEqual(await rpc(workerB, jwtA, 'apply_item_change', contenders[winner]), results[winner]);
   assert.deepEqual((await rpc(workerB, jwtB, 'list_items', {})).items, []);
+  const notified = await frame();
+  assert.equal(notified.params._meta.revision, 1);
+  assert.equal(notified.params._meta['io.modelcontextprotocol/subscriptionId'], 6);
+  await reader.cancel();
 
   const web = await workerA.fetch(origin + '/api/session', { headers: { 'cf-access-jwt-assertion': jwtWeb } });
   assert.equal(web.status, 200);

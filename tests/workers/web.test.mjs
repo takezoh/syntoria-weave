@@ -7,7 +7,9 @@ const item = {
   id: '11111111-1111-4111-8111-111111111111', type: 'action', title: 'Synthetic item', status: 'active', notes: 'Original',
 };
 const html = readFileSync(new URL('../../web/item-worker/index.html', import.meta.url), 'utf8');
-const script = readFileSync(new URL('../../web/item-worker/items.js', import.meta.url), 'utf8');
+const readScript = name => readFileSync(new URL('../../web/item-worker/' + name, import.meta.url), 'utf8');
+const script = readScript('items.js').replace('export function', 'function')
+  + readScript('browser.js').replace(/^import.*\n/u, '');
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 
 test('the Web relay retains a draft across refresh and retries an unknown outcome with the exact request', async t => {

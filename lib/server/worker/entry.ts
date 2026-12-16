@@ -2,8 +2,10 @@ import type { JWTVerifyGetKey } from 'jose';
 import { bindItemStore, readItemAdmission } from '../../adapters/d1/item-store';
 import { createItemService, itemWriteTools } from '../../application/item-service';
 import { ActionError, exact, fail, object } from '../../domain/values';
+import { encodeChangeCursor } from '../../data/model/cursor-token';
 import { requireApprovedOrigin, readGuardedJson } from '../../http/request-guard';
 import { dispatchItemMcp } from '../../mcp/item-dispatcher';
+import { itemSse } from './item-sse';
 import { consumeItemEvents, enqueueItemEvents, type ItemEventEnv } from './events';
 import { accessFingerprint, createWorkerAccess, httpsAuthority, requireCsrf } from './access';
 
@@ -17,7 +19,7 @@ export interface ItemWorkerEnv extends ItemEventEnv {
   MCP_AUDIENCE: string;
   WRITE_MODE?: 'enabled' | 'blocked';
 }
-type Options = { keys?: JWTVerifyGetKey; now?: () => string; sendWebhook?: typeof fetch };
+type Options = { keys?: JWTVerifyGetKey; now?: () => string; sendWebhook?: typeof fetch; itemAppHtml?: string; itemStreamInterval?: number };
 const privateHeaders = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
 
 function json(data: unknown, status = 200, headers: HeadersInit = {}) {
@@ -31,8 +33,10 @@ function privateAsset(asset: Response) {
   return new Response(asset.body, { status: asset.status, headers });
 }
 
-export function createItemWorker({ keys, now = () => new Date().toISOString(), sendWebhook }: Options = {}) {
+export function createItemWorker({ keys, now = () => new Date().toISOString(), sendWebhook, itemAppHtml, itemStreamInterval = 2_000 }: Options = {}) {
   const verifiers = new Map<string, ReturnType<typeof createWorkerAccess>>();
+  const streams = new Map<string, number>();
+  let activeStreams = 0;
 
   return {
     queue: (batch: MessageBatch<unknown>, env: ItemWorkerEnv) => consumeItemEvents(batch, env, now, sendWebhook),
@@ -68,9 +72,10 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
         const recoverEvents = () => {
           if (context && env.ITEM_QUEUE) context.waitUntil(enqueueItemEvents(env, admission.user, now).catch(() => undefined));
         };
+        const changeScope = (epoch: string) => accessFingerprint('item-feed', admission.user, epoch);
         const invoke = createItemService({
           store, admission, now, writeEnabled: env.WRITE_MODE === 'enabled',
-          changeScope: epoch => accessFingerprint('item-feed', admission.user, epoch),
+          changeScope,
           accountScope: () => accessFingerprint('web-account', admission.user),
         });
         if (mcp) {
@@ -79,7 +84,28 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
             protocolVersion: request.headers.get('mcp-protocol-version')?.trim(),
             method: request.headers.get('mcp-method')?.trim(),
             name: request.headers.get('mcp-name')?.trim(),
-          });
+          }, itemAppHtml);
+          if ('listen' in reply && reply.listen) {
+            if (!request.headers.get('accept')?.split(',').some(value => value.trim().split(';')[0] === 'text/event-stream'))
+              fail('invalid_input', 'Accept text/event-stream to receive Item notifications.', 406);
+            const concurrent = streams.get(admission.user) ?? 0;
+            if (activeStreams >= 64 || concurrent >= 4) fail('unavailable', 'Too many active event streams. Reconnect later.', 429);
+            activeStreams++;
+            streams.set(admission.user, concurrent + 1);
+            const release = () => {
+              activeStreams--;
+              const remaining = (streams.get(admission.user) ?? 1) - 1;
+              if (remaining) streams.set(admission.user, remaining);
+              else streams.delete(admission.user);
+            };
+            const stream = itemSse(reply.listen, async () => {
+              const head = await store.head();
+              const scope = await changeScope(head.epoch);
+              return { revision: head.revision, scope, change_cursor: encodeChangeCursor(scope, head.revision) };
+            }, request.signal, release, itemStreamInterval);
+            return new Response(stream, { headers: { ...privateHeaders, 'cache-control': 'private, no-store, no-transform',
+              'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' } });
+          }
           if (reply.status === 200) recoverEvents();
           return reply.body === null ? new Response(null, { status: reply.status, headers: privateHeaders }) : json(reply.body, reply.status);
         }

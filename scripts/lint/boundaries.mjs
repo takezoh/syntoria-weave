@@ -266,7 +266,7 @@ const rawSqlLocation = {
 
 // Privileged dependencies are permitted per edge, never by exempting an entire importer.
 const capabilityEdges = new Map([
- ['lib/server/worker/entry.ts',new Set(['lib/adapters/d1/item-store','lib/server/worker/access','lib/server/worker/events'])],
+ ['lib/server/worker/entry.ts',new Set(['lib/adapters/d1/item-store','lib/server/worker/access','lib/server/worker/events','lib/server/worker/item-sse'])],
  ['lib/server/worker/events.ts',new Set(['lib/adapters/d1/item-events','lib/server/worker/access'])],
  ['lib/adapters/postgres/mcp-subscriptions.ts',new Set(['lib/server/node/principal','lib/server/node/mcp-subscriptions'])],
  ['lib/server/node/mcp-subscriptions.ts',new Set(['lib/server/node/principal'])],

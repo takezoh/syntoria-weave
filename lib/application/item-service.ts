@@ -132,6 +132,7 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
     if (after && args.snapshot_cursor === undefined) fail('invalid_input', 'Page continuation requires snapshot_cursor.');
     return {
       items: items.slice(0, limit), account_scope: await accountScope(), revision: head.revision, change_cursor: cursor,
+      can_write: admission.canWrite && writeEnabled && !head.write_fenced,
       next_id: items.length > limit ? items[limit - 1].id : null,
     };
   }
@@ -173,7 +174,10 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
   }
 
   return async (name: string, raw: unknown) => {
-    const args = object(raw ?? {});
+    const input = object(raw ?? {});
+    const { account_scope: expectedAccount, ...args } = input;
+    if (Object.hasOwn(input, 'account_scope') && expectedAccount !== await accountScope())
+      fail('account_changed', 'The Item view belongs to a different account.', 409);
     switch (name) {
       case 'list_items': return list(args);
       case 'get_changes': return changes(args);

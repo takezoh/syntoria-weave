@@ -6,7 +6,7 @@
     <meta name="color-scheme" content="light dark">
     <title>Items</title>
     <link rel="stylesheet" href="/items.css">
-    <script type="module" src="/items.js"></script>
+    <script type="module" src="/browser.js"></script>
   </head>
   <body>
     <main>
@@ -14,6 +14,7 @@
       <p id="feedback" role="status" aria-live="polite"></p>
       <button id="recover" type="button" hidden>Check pending operation</button>
       <button id="retry" type="button" hidden>Retry exact operation</button>
+      <button id="discard" type="button" hidden>Discard unsaved edits</button>
       <button id="undo" type="button" hidden>Undo last change</button>
       <section aria-label="Item list">
         <label><input id="inbox" type="checkbox"> Inbox</label>

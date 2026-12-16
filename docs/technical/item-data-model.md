@@ -36,7 +36,7 @@ Web and MCP writes use schema version 2, an operation ID, and the expected user 
 
 A commit advances the user revision and saves changed records, record version markers, the receipt, and the outbox event in one transaction. The receipt records the actor and before and after values. Undo checks the relevant record versions, checks current references, and writes a new receipt. Undo fails when it would discard a later edit or leave a Thread reply, Tag assignment, Perspective reference, or Item edge dangling.
 
-`list_items` returns an account scope, revision, and change cursor. Subsequent snapshot pages use the same cursor. `get_changes` returns contiguous receipts through a fixed upper revision. A stale epoch or missing history requires a new snapshot. The Bot applies the Item deltas and advances its local cursor in one SQLite transaction. A Queue webhook hints that a caller should read the feed. The event body contains the revision.
+`list_items` returns an account scope, revision, and change cursor. Subsequent snapshot pages use the same cursor. `get_changes` returns contiguous receipts through a fixed upper revision. A stale epoch or missing history requires a new snapshot. The Bot applies the Item deltas and advances its local cursor in one SQLite transaction. A Queue webhook or MCP live notification hints that a caller should reread the feed. The notification contains the committed revision. A live notification also includes the account- and epoch-scoped cursor.
 
 ## D1 tables
 
@@ -62,4 +62,4 @@ Legacy Collaboration proposals and decisions stay in the archive, with their sou
 
 `lib/domain/item.ts` plans transitions and evaluates views from values. It receives the actor, revision, and time explicitly. `lib/application/item-service.ts` coordinates the owner-bound `UserItemStore` port. It uses the port to distinguish replay, conflict, and a lost commit response. The in-memory Fake and D1 adapter run the same use-case contract tests. The D1 adapter owns SQL, admission checks, and atomic batches.
 
-The Worker entry verifies identity and chooses the adapter. The Web client sends Item requests and retains unresolved requests in its session storage. The MCP dispatcher publishes the Item tools. The Bot uses MCP for reads and a separate SQLite checkpoint for its own progress. Queue and webhook effects run outside the Item transition.
+The Worker entry verifies identity and chooses the adapter. The Web client sends Item requests and retains unresolved requests in its session storage. The MCP dispatcher publishes the Item tools and the Item App. The app shares the Web view and reaches the same Item tools through its host. The Bot uses MCP for reads and a separate SQLite checkpoint for its own progress. Queue and webhook effects run outside the Item transition.
