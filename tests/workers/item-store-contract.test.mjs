@@ -36,6 +36,9 @@ function d1Fixture(t) {
         throw new Error('Synthetic lost commit response.');
       }
     } },
+    reserveImportedOperation(operation) {
+      sqlite.prepare('INSERT INTO imported_operation_ids VALUES (?, ?)').run('owner', operation);
+    },
     rollbackNext() {
       sqlite.exec(`CREATE TRIGGER synthetic_rollback BEFORE INSERT ON item_outbox
         BEGIN SELECT RAISE(ABORT, 'synthetic failure while inserting outbox'); END`);
@@ -62,6 +65,22 @@ function fixture(t, create) {
 }
 
 for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 Item adapter on SQLite', d1Fixture]]) {
+  test(adapter + ' reserves old operations and only undoes changes committed after import', async t => {
+    const { invoke, write, undo, events, reserveImportedOperation } = fixture(t, create);
+    reserveImportedOperation(key(10));
+    const change = { kind: 'put_item', id: key(1), title: 'Modern change' };
+    assert.deepEqual(await invoke('get_item_operation', { operation_id: key(10) }), { status: 'imported' });
+    await assert.rejects(write(10, 0, change), { code: 'legacy_operation_id' });
+    await assert.rejects(undo(11, 0, 10), { code: 'not_undoable' });
+    assert.deepEqual(await invoke('get_item_operation', { operation_id: key(11) }), { status: 'unknown' });
+    assert.deepEqual(events(), []);
+    await write(12, 0, change);
+    const reverted = await undo(13, 1, 12);
+    assert.deepEqual(await undo(13, 1, 12), reverted);
+    assert.deepEqual((await invoke('list_items', {})).items, []);
+    assert.deepEqual(events(), [1, 2]);
+  });
+
   test(adapter + ' shares one identity across conversion, Thread, tags, Undo and feed', async t => {
     const { invoke, write, undo, events } = fixture(t, create);
     const initial = await invoke('list_items', {});
@@ -83,6 +102,23 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
     assert.deepEqual((await invoke('get_changes', { cursor: initial.change_cursor })).changes.map(row => row.revision), [1, 2, 3, 4, 5, 6, 7]);
     assert.deepEqual(events(), [1, 2, 3, 4, 5, 6, 7]);
     assert.deepEqual((await invoke('list_items', { inbox: true })).items, []);
+  });
+
+  test(adapter + ' pages by ID within one revision independently of containment and rank', async t => {
+    const { invoke, write } = fixture(t, create);
+    await write(10, 0, { kind: 'put_item', id: key(3), title: 'Parent', order: 4 });
+    await write(11, 1, { kind: 'put_item', id: key(1), title: 'Child', parent_id: key(3), order: 8 });
+    await write(12, 2, { kind: 'put_item', id: key(2), title: 'Other root', order: 1 });
+    const first = await invoke('list_items', { limit: 1 });
+    assert.deepEqual(first.items.map(row => row.id), [key(1)]);
+    const second = await invoke('list_items', { limit: 1, after_id: first.next_id, snapshot_cursor: first.change_cursor });
+    assert.deepEqual(second.items.map(row => row.id), [key(2)]);
+    const third = await invoke('list_items', { limit: 1, after_id: second.next_id, snapshot_cursor: second.change_cursor });
+    assert.deepEqual(third.items.map(row => row.id), [key(3)]);
+    assert.equal(third.next_id, null);
+    await write(13, 3, { kind: 'put_item', id: key(2), order: 9 });
+    await assert.rejects(invoke('list_items', { limit: 1, after_id: first.next_id, snapshot_cursor: first.change_cursor }),
+      { code: 'revision_conflict' });
   });
 
   test(adapter + ' rejects invalid input and stale revision without writes, and picks one concurrent winner', async t => {

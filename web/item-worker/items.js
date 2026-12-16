@@ -1,3 +1,5 @@
+import { orderItemsForView } from '../../lib/domain/order.ts';
+
 export function mountItemView({ readSession, call, storage }) {
   const byId = id => document.getElementById(id);
   const edit = byId('edit');
@@ -14,6 +16,8 @@ export function mountItemView({ readSession, call, storage }) {
   let revision;
   let snapshotCursor;
   let nextId;
+  let loadedScope;
+  let loadedItems = [];
   let nextPost;
   let lastChange;
   let busy = false;
@@ -87,16 +91,21 @@ export function mountItemView({ readSession, call, storage }) {
 
   async function loadItems(append = false) {
     const perspective = byId('perspective').value;
+    const inbox = byId('inbox').checked;
+    const scope = perspective || (inbox ? 'inbox' : 'all');
+    const continuing = append && loadedScope === scope && nextId;
     const result = perspective ? await call('query_item_perspective', { id: perspective })
       : await call('list_items', {
-        inbox: byId('inbox').checked, ...(append ? { after_id: nextId, snapshot_cursor: snapshotCursor } : {}),
+        inbox, ...(continuing ? { after_id: nextId, snapshot_cursor: snapshotCursor } : {}),
       });
-    if (!append) byId('items').replaceChildren();
+    loadedItems = continuing ? [...loadedItems, ...result.items] : result.items;
+    loadedScope = scope;
+    byId('items').replaceChildren();
     revision = result.revision;
     snapshotCursor = result.change_cursor;
     nextId = result.next_id;
     byId('next').hidden = !nextId;
-    addItems(result.items, result.revision);
+    addItems(perspective ? loadedItems : orderItemsForView(loadedItems), result.revision);
   }
 
   async function loadPerspectives() {
@@ -165,7 +174,7 @@ export function mountItemView({ readSession, call, storage }) {
 
   async function acceptReceipt(receipt, pending) {
     storage.removeItem(pendingKey());
-    lastChange = receipt.undo_of || receipt.legacy_undo_of ? undefined : receipt.operation_id;
+    lastChange = pending.name === 'undo_item_change' ? undefined : receipt.operation_id;
     if (pending.name === 'undo_item_change' && selected && !dirty()) {
       const change = receipt.changes.find(row => row.table === 'items' && (row.after ?? row.before).id === selected);
       if (change) showItem(change.after, receipt.revision);
@@ -245,6 +254,7 @@ export function mountItemView({ readSession, call, storage }) {
     if (pending.store_scope !== session.store_scope) throw new Error('The pending operation belongs to a different Item store.');
     const result = await call('get_item_operation', { operation_id: pending.args.operation_id });
     if (result.status === 'committed') await acceptReceipt(result.receipt, pending);
+    else if (result.status === 'imported') feedback.textContent = 'This operation ID was used before migration.';
     else feedback.textContent = 'The outcome is unknown. You can retry the exact operation.';
   }));
   byId('retry').addEventListener('click', () => run(async () => {

@@ -5,6 +5,7 @@ export function createFakeItemStore() {
   let head = { revision: 0, epoch: 'test-epoch', write_fenced: 0 };
   let snapshot = { items: [], posts: [], tags: [], assignments: [], perspectives: [] };
   const receipts = new Map();
+  const importedOperations = new Set();
   const versions = new Map();
   const events = [];
   let failure;
@@ -28,18 +29,18 @@ export function createFakeItemStore() {
         .sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit);
     },
     async perspectives() { return snapshot.perspectives; },
-    async snapshot(postItem, undoTarget, importedUndoOf) {
-      const target = undoTarget?.operation_id ?? importedUndoOf;
+    async snapshot(postItem, undoTarget) {
+      const target = undoTarget?.operation_id;
       return {
         head: { ...head },
         snapshot: { ...snapshot, posts: snapshot.posts.filter(post => post.item_id === postItem) },
         targetVersions: [...versions].filter(([, revision]) => revision === undoTarget?.revision).map(([key]) => key),
         alreadyUndone: target !== undefined && [...receipts.values()].some(({ receipt }) =>
-          receipt.undo_of === target || receipt.legacy_undo_of === target),
+          receipt.undo_of === target),
       };
     },
     async receipt(operation) { return receipts.get(operation) ?? null; },
-    async importedOperation() { return null; },
+    async hasImportedOperation(operation) { return importedOperations.has(operation); },
     async history(after, through, limit, expiresBefore) {
       const history = [...receipts.values()].map(row => row.receipt);
       const oldest = history.find(row => row.revision > head.revision - 5000 &&
@@ -72,6 +73,7 @@ export function createFakeItemStore() {
   };
   return {
     store,
+    reserveImportedOperation(operation) { importedOperations.add(operation); },
     rollbackNext() { failure = 'rollback'; },
     loseNextResponse() { failure = 'lost'; },
     events() { return [...events]; },

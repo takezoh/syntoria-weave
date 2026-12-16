@@ -40,4 +40,7 @@ await build({
 });
 const assets = new URL('assets/', output);
 await mkdir(assets, { recursive: true });
-await Promise.all(['index.html', 'browser.js', 'items.js', 'items.css'].map(name => cp(new URL(name, web), new URL(name, assets))));
+await Promise.all([
+  ...['index.html', 'browser.js', 'items.css'].map(name => cp(new URL(name, web), new URL(name, assets))),
+  build({ ...options, entryPoints: ['web/item-worker/items.js'], format: 'esm', outfile: fileURLToPath(new URL('items.js', assets)) }),
+]);

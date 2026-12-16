@@ -140,10 +140,6 @@ export function assessCutover(expected, candidate, findings) {
     if (table === 'item_credentials') continue;
     if (!sameRows(expected[table], candidate[table])) diffs.push({ code: 'target_table_mismatch', key: table, user: null, approval: false });
   }
-  for (const record of expected.legacy_undo_candidates) {
-    if (['identity_change', 'catalog_or_assignment', 'unsupported_delta', 'atomic_budget', 'item_model_conflict'].includes(record.disposition))
-      diffs.push({ code: 'legacy_undo_' + record.disposition, user: record.user_id, key: record.operation_id, approval: true });
-  }
   return diffs;
 }
 

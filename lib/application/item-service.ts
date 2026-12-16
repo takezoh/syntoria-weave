@@ -42,29 +42,28 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     const payload = canonical({ name, arguments: args });
     const prior = await store.receipt(operation);
     if (prior !== null) return matchesReplay(prior, payload);
-    if (await store.importedOperation(operation))
-      fail('legacy_operation_id', 'Check the preserved legacy receipt before retrying.', 409);
+    if (await store.hasImportedOperation(operation))
+      fail('legacy_operation_id', 'This operation ID was used before migration.', 409);
     const undoOf = undo ? id(args.undo_of) : null;
     const target = undoOf === null ? null : await store.receipt(undoOf);
-    const legacy = undoOf !== null && target === null ? await store.importedOperation(undoOf) : null;
-    if (undo && (target ? target.receipt.undo_of !== null || target.receipt.legacy_undo_of !== undefined : !legacy?.plan))
-      fail('not_undoable', legacy ? 'Legacy Undo disposition: ' + legacy.disposition : 'This operation cannot be undone.', 409);
+    if (undo && (!target || target.receipt.undo_of !== null || JSON.parse(target.payload).name === 'undo_item_change'))
+      fail('not_undoable', 'This operation cannot be undone.', 409);
     const body = undo ? null : object(args.change);
     const createdItem = target?.receipt.changes.find(delta => delta.table === 'items' && delta.before === null);
     const createdItemId = createdItem?.table === 'items' ? createdItem.after?.id : undefined;
     const postItem = body?.kind === 'post_thread' ? id(body.item_id)
       : target?.receipt.changes.find(delta => delta.table === 'posts')?.after?.item_id ?? createdItemId;
-    const { head, snapshot, targetVersions, alreadyUndone } = await store.snapshot(postItem, target?.receipt, legacy ? undoOf! : undefined);
+    const { head, snapshot, targetVersions, alreadyUndone } = await store.snapshot(postItem, target?.receipt);
     const replay = await store.receipt(operation);
     if (replay !== null) return matchesReplay(replay, payload);
     if (head.write_fenced) fail('cutover_blocked', 'This database has not passed cutover reconciliation.', 503);
     if (head.revision !== revision) return conflict();
     const timestamp = now();
     const context = { revision: revision + 1, now: timestamp, actor: access.actor };
-    const changes = undo ? planUndo() : planItemChange(snapshot, body, context);
+    const changes = target ? planUndo(target.receipt) : planItemChange(snapshot, body, context);
     assertItemCollectionBudget(snapshot, changes);
     const receipt = {
-      operation_id: operation, revision: context.revision, actor: access.actor, committed_at: timestamp, undo_of: legacy ? null : undoOf, ...(legacy ? { legacy_undo_of: undoOf! } : {}), changes,
+      operation_id: operation, revision: context.revision, actor: access.actor, committed_at: timestamp, undo_of: undoOf, changes,
     };
     const encoder = new TextEncoder();
     const receiptBytes = serializedItemBytes(receipt);
@@ -92,18 +91,13 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     }
     return receipt;
 
-    function planUndo() {
+    function planUndo(receipt: ItemReceipt) {
       if (alreadyUndone) fail('not_undoable', 'This operation cannot be undone.', 409);
-      if (target) {
-        const latest = new Set(targetVersions);
-        if (target.receipt.changes.some(delta => !latest.has(delta.table + ':' + itemDeltaKey(delta))))
-          fail('undo_conflict', 'A later operation changed this record.', 409);
-      }
-      const plan = legacy?.plan;
-      if (plan?.references.some(reference => canonical(snapshot.items.find(row => row.id === reference.id) ?? null) !== canonical(reference)))
-        fail('undo_conflict', 'A referenced Item changed after migration.', 409);
+      const latest = new Set(targetVersions);
+      if (receipt.changes.some(delta => !latest.has(delta.table + ':' + itemDeltaKey(delta))))
+        fail('undo_conflict', 'A later operation changed this record.', 409);
       try {
-        return planItemUndo(snapshot, target?.receipt.changes ?? plan!.changes, context);
+        return planItemUndo(snapshot, receipt.changes, context);
       } catch (error) {
         if (error instanceof ActionError) fail('undo_conflict', 'Undo would invalidate a later change.', 409);
         throw error;
@@ -162,7 +156,7 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     const key = id(args.operation_id);
     const recent = await store.receipt(key);
     return recent ? { status: 'committed', receipt: recent.receipt }
-      : { status: await store.importedOperation(key) ? 'imported' : 'unknown' };
+      : { status: await store.hasImportedOperation(key) ? 'imported' : 'unknown' };
   }
 
   return async (name: string, raw: unknown) => {

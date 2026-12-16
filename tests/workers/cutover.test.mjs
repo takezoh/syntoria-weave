@@ -11,7 +11,7 @@ import { createPostgresActionStore, cursorScope } from '../../lib/adapters/postg
 import { issuePrincipal } from '../../lib/server/node/principal.ts';
 import { postgresFixture } from '../helpers/postgres.mjs';
 import { captureLegacyMigrationSource } from '../../scripts/legacy-operational-inventory.mjs';
-import { compareCutover, compareRecovery, convertLegacy, createBackup, inspectLegacyRecord, readTables, restoreBackup, stageCutover, writeTables } from '../../scripts/cloudflare-transfer.mjs';
+import { compareCutover, compareRecovery, convertLegacy, createBackup, readTables, restoreBackup, stageCutover, writeTables } from '../../scripts/cloudflare-transfer.mjs';
 import { releaseFences } from '../../scripts/cloudflare-reconcile.mjs';
 
 const at = '2026-12-16T09:00:00.000Z';
@@ -117,34 +117,33 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   assert.equal(dependentStage.tables.item_head[0].revision, 4);
   assert.equal(stage.findings.length, 0);
   assert.equal(stage.tables.thread_posts.length, 0);
-  const undo = stage.tables.legacy_undo_candidates.find(row => row.operation_id === edit);
-  assert.equal(undo.disposition, 'convertible');
-  assert.equal(JSON.parse(undo.body).changes[0].before.title, 'Before edit');
-  assert.equal(stage.tables.legacy_undo_candidates.find(row => row.operation_id === add).disposition, 'identity_change');
+  assert.deepEqual(new Set(stage.tables.imported_operation_ids?.map(row => row.operation_id)), new Set([add, edit]));
+  assert.equal(stage.tables.legacy_records.some(row => row.source_table === 'state.operations'), false);
+  assert(stage.tables.imported_operation_ids.every(row => Object.keys(row).sort().join(',') === 'operation_id,user_id'));
+  assert.equal(JSON.stringify(stage.tables).includes('Before edit'), false);
 
   const candidate = new DatabaseSync(':memory:');
   t.after(() => candidate.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql']) {
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql']) {
     candidate.exec(await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   }
   writeTables(candidate, stage.tables);
   const backup = createBackup(readTables(candidate));
-  assert.equal(backup.data.version, 4);
+  assert.equal(backup.data.version, 5);
   assert.throws(() => createBackup({ ...backup.data.tables, legacy_records: [
     ...backup.data.tables.legacy_records,
     { user_id: user, source_table: 'state.collaborations', source_key: proposalOp, body: '{}' },
-  ] }), /excluded_legacy_collaboration_data/);
+  ] }), /excluded_legacy_archive_data/);
   assert.throws(() => createBackup({ ...backup.data.tables, legacy_records: [
     ...backup.data.tables.legacy_records,
-    { user_id: user, source_table: 'state.operations', source_key: proposalOp,
-      body: JSON.stringify(source.transfer.tables['state.operations'].find(row => row.operation_id === proposalOp)) },
-  ] }), /excluded_legacy_collaboration_data/);
-  assert.throws(() => restoreBackup({ ...backup, data: { ...backup.data, version: 3 } },
+    { user_id: user, source_table: 'state.operations', source_key: edit,
+      body: JSON.stringify(source.transfer.tables['state.operations'].find(row => row.operation_id === edit)) },
+  ] }), /excluded_legacy_archive_data/);
+  assert.throws(() => restoreBackup({ ...backup, data: { ...backup.data, version: 4 } },
     { owner_id: user, credentials: [] }, 'stale'), /backup_manifest_mismatch/);
   const check = compareCutover(source, backup, at);
-  assert.deepEqual(check.findings.map(row => row.code), ['legacy_undo_identity_change']);
+  assert.deepEqual(check.findings, []);
   assert.deepEqual(check.excluded, stage.excluded);
-  assert.throws(() => releaseFences(stage.tables, check, { ...signoff(check), decisions: [] }, at), /cutover_blocked/);
   const approved = releaseFences(stage.tables, check, signoff(check), at);
   assert.equal(approved.migration_fences[0].released_at, at);
 
@@ -167,29 +166,34 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   };
   const thread = await rpc('list_item_thread', { item_id: item });
   assert.deepEqual(thread, { posts: [], next_id: null });
-  assert.throws(() => inspectLegacyRecord(backup, { collaboration: proposalOp }), /invalid_legacy_record_selector/);
   assert.deepEqual(await rpc('get_item_operation', { operation_id: proposalOp }), { status: 'unknown' });
-  const undoArgs = { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 3, undo_of: edit };
-  assert.equal((await rpc('undo_item_change', undoArgs)).error.code, 'cutover_blocked');
+  const oldUndo = { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 3, undo_of: edit };
+  const modernEdit = { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 3,
+    change: { kind: 'put_item', id: item, title: 'Post-migration edit' } };
+  assert.equal((await rpc('apply_item_change', modernEdit)).error.code, 'cutover_blocked');
   const afterApproval = approved.migration_fences[0];
   candidate.prepare('UPDATE migration_fences SET released_at=?,evidence_sha256=? WHERE user_id=? AND epoch=?')
     .run(afterApproval.released_at, afterApproval.evidence_sha256, user, afterApproval.epoch);
-  const reverted = await rpc('undo_item_change', undoArgs);
-  assert.equal(reverted.legacy_undo_of, edit);
-  assert.equal(reverted.changes[0].after.title, 'Before edit');
-  assert.deepEqual(await rpc('undo_item_change', undoArgs), reverted);
-  assert.equal((await rpc('undo_item_change', { ...undoArgs, operation_id: crypto.randomUUID(), expected_revision: 4 })).error.code, 'not_undoable');
-  const oldInputs = source.transfer.tables['state.operations'].find(row => row.operation_id === edit).canonical_payload;
+  assert.equal((await rpc('undo_item_change', oldUndo)).error.code, 'not_undoable');
   assert.deepEqual(await rpc('get_item_operation', { operation_id: edit }), { status: 'imported' });
-  assert.equal(inspectLegacyRecord(backup, { operation: edit, canonicalPayload: oldInputs }).migration_undo_disposition, 'convertible');
-  assert.throws(() => inspectLegacyRecord(backup, { operation: edit, canonicalPayload: 'different' }), /legacy_receipt_payload_mismatch/);
-  assert.equal((await rpc('apply_item_change', { schemaVersion: 2, operation_id: edit, expected_revision: 4,
+  assert.equal((await rpc('apply_item_change', { schemaVersion: 2, operation_id: edit, expected_revision: 3,
     change: { kind: 'put_item', id: item, title: 'Duplicate old operation' } })).error.code, 'legacy_operation_id');
+  assert.equal((await rpc('apply_item_change', modernEdit)).revision, 4);
+  const undoArgs = { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 4, undo_of: modernEdit.operation_id };
+  const reverted = await rpc('undo_item_change', undoArgs);
+  assert.equal(reverted.undo_of, modernEdit.operation_id);
+  assert.equal(reverted.changes[0].after.title, 'After edit');
+  assert.equal(reverted.changes[0].after.status, 'completed');
+  assert.deepEqual(await rpc('undo_item_change', undoArgs), reverted);
+  for (const undo_of of [modernEdit.operation_id, undoArgs.operation_id]) {
+    assert.equal((await rpc('undo_item_change', { ...undoArgs, operation_id: crypto.randomUUID(),
+      expected_revision: 5, undo_of })).error.code, 'not_undoable');
+  }
 
-  const missingReservation = { ...backup.data.tables, legacy_undo_candidates: backup.data.tables.legacy_undo_candidates
+  const missingReservation = { ...backup.data.tables, imported_operation_ids: backup.data.tables.imported_operation_ids
     .filter(row => row.operation_id !== edit) };
   assert(compareCutover(source, createBackup(missingReservation), at).findings.some(row =>
-    row.code === 'target_table_mismatch' && row.key === 'legacy_undo_candidates'));
+    row.code === 'target_table_mismatch' && row.key === 'imported_operation_ids'));
 
   const wrongSource = structuredClone(source);
   wrongSource.inventory.tables['state.webhook_deliveries'] = [];
@@ -204,19 +208,19 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   assert.throws(() => releaseFences(corrupted, wrongTarget, signoff(wrongTarget), at), /cutover_blocked/);
 
   // Former linkage does not constrain the Item; new Thread content remains a normal Item operation.
-  const converted = await rpc('apply_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 4,
+  const converted = await rpc('apply_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 5,
     change: { kind: 'put_item', id: item, type: 'project' } });
   assert.equal(converted.changes[0].after.type, 'project');
-  const posted = await rpc('apply_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 5,
+  const posted = await rpc('apply_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 6,
     change: { kind: 'post_thread', id: crypto.randomUUID(), item_id: item, text: 'Independent Thread' } });
   assert.equal(posted.changes[0].after.text, 'Independent Thread');
   const operations = readTables(candidate);
   assert.equal(operations.thread_posts.length, 1);
-  operations.item_subscriptions.push({ user_id: user, id: 'synthetic-new-sub', generation: 1, enabled: 1, after_revision: 5, receiver_id: 'fixture' });
+  operations.item_subscriptions.push({ user_id: user, id: 'synthetic-new-sub', generation: 1, enabled: 1, after_revision: 6, receiver_id: 'fixture' });
   const unfinishedBackup = createBackup(operations);
   const unfinishedRestore = restoreBackup(unfinishedBackup, { owner_id: user, credentials: [] }, 'after-undo');
   const deliveryCheck = compareRecovery({
-    backup: unfinishedBackup, credential_ledger: { owner_id: user, credentials: [] }, observed_head: { user_id: user, revision: 6 },
+    backup: unfinishedBackup, credential_ledger: { owner_id: user, credentials: [] }, observed_head: { user_id: user, revision: 7 },
   }, createBackup(unfinishedRestore));
   assert.deepEqual(deliveryCheck.findings.map(row => row.code), ['recovery_delivery_unverified']);
   assert.throws(() => releaseFences(unfinishedRestore, deliveryCheck, { ...signoff(deliveryCheck), decisions: [] }, at), /cutover_blocked/);
@@ -249,6 +253,6 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   assert.equal(itemOnly.excluded['state.operations'], 3);
   for (const value of [newProposal, adopt, newWork.result.collaboration_id, 'Discarded proposal scope'])
     assert.equal(JSON.stringify(itemOnly.tables).includes(value), false);
-  assert.equal(itemOnly.tables.legacy_undo_candidates.some(row => row.operation_id === complete), true);
+  assert.equal(itemOnly.tables.imported_operation_ids.some(row => row.operation_id === complete), true);
 
 });

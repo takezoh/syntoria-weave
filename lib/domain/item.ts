@@ -9,7 +9,7 @@ import {
 import {
   evaluatePerspectiveQuery, indexTags, normalizePerspectiveQuery, queryFromFilter, validatePerspectiveQueryReferences,
 } from './query';
-import { orderByContainment } from './order';
+import { itemViewRank, orderItemsForView } from './order';
 
 export type ItemTransitionContext = Readonly<{ revision: number; now: string; actor: ItemActor }>;
 
@@ -313,10 +313,6 @@ export function planItemUndo(snapshot: ItemSnapshot, original: readonly ItemDelt
   return validateChanges(snapshot, changes);
 }
 
-function itemRank(item: Item) {
-  return item.type === 'project' ? item.project_order : item.order;
-}
-
 export function evaluateItemPerspective(snapshot: ItemSnapshot, perspective: ItemPerspective, now: string) {
   const byId = new Map(snapshot.items.map(row => [row.id, row]));
   const deferred = new Map<string, boolean>();
@@ -334,8 +330,8 @@ export function evaluateItemPerspective(snapshot: ItemSnapshot, perspective: Ite
     }
     return hidden;
   }
-  const rows = orderByContainment(snapshot.items, itemRank).filter(row => perspective.type === null || row.type === perspective.type)
+  const rows = orderItemsForView(snapshot.items).filter(row => perspective.type === null || row.type === perspective.type)
     .map(row => ({ ...row, is_deferred: isDeferred(row) }));
   const refs = { memberships: snapshot.items, tags: snapshot.tags, tagsByItem: indexTags(snapshot.assignments, row => row.item_id) };
-  return evaluatePerspectiveQuery(refs, rows, perspectiveQuery(perspective.definition), itemRank);
+  return evaluatePerspectiveQuery(refs, rows, perspectiveQuery(perspective.definition), itemViewRank);
 }

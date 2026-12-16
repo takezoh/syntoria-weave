@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateItemPerspective, planItemChange, planItemUndo } from '../../lib/domain/item.ts';
+import { orderItemsForView } from '../../lib/domain/order.ts';
 
 const ids = Array.from({ length: 9 }, (_, i) => `0000000${i}-0000-4000-8000-000000000000`);
 const now = '2026-01-01T00:00:00.000Z';
@@ -24,6 +25,20 @@ test('Item type changes keep identity, placement and both ranks, including an ex
   assert.equal(undo.after.type, 'action');
   assert.equal(undo.after.project_order, null);
   assert.equal(snapshot.items[1], item);
+});
+
+test('standard View uses containment and type ranks independently of input order, including partial pages', () => {
+  const parent = createItem(basis, ids[4], { type: 'project', order: 7, project_order: 1 });
+  const known = { ...basis, items: [parent] };
+  const laterProject = createItem(known, ids[0], { type: 'project', order: 0, project_order: 4 });
+  const laterChild = createItem(known, ids[1], { parent_id: parent.id, order: 3 });
+  const earlierChild = createItem(known, ids[3], { parent_id: parent.id, order: 2 });
+  const input = [laterChild, laterProject, earlierChild, parent];
+  const expected = [parent, earlierChild, laterChild, laterProject];
+  assert.deepEqual(orderItemsForView(input), expected);
+  assert.deepEqual(orderItemsForView([...input].reverse()), expected);
+  assert.deepEqual(orderItemsForView(input.slice(0, 3)), expected.slice(1));
+  assert.deepEqual(input, [laterChild, laterProject, earlierChild, parent]);
 });
 
 test('Item perspectives order projects by project rank and keep working when a membership target changes type', () => {

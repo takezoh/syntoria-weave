@@ -20,7 +20,6 @@ type ReceiptRow = {
   actor_kind: ItemReceipt['actor']['kind'];
   committed_at: string;
   undo_of: string | null;
-  legacy_undo_of: string | null;
   delta: string;
   canonical_payload: string;
 };
@@ -46,8 +45,7 @@ function decodeReceipt(row: ReceiptRow): StoredItemReceipt {
     payload: row.canonical_payload,
     receipt: {
       operation_id: row.operation_id, revision: row.revision, actor: { id: row.actor_id, kind: row.actor_kind },
-      committed_at: row.committed_at, undo_of: row.undo_of,
-      ...(row.legacy_undo_of === null ? {} : { legacy_undo_of: row.legacy_undo_of }), changes: JSON.parse(row.delta),
+      committed_at: row.committed_at, undo_of: row.undo_of, changes: JSON.parse(row.delta),
     },
   };
 }
@@ -170,7 +168,7 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       const [rows] = await scopedRead(session, [perspectiveStatement(session)]);
       return snapshotBodies<ItemPerspective>(rows);
     },
-    async snapshot(postItem, undoTarget, legacyUndoOf) {
+    async snapshot(postItem, undoTarget) {
       const session = primary();
       const [head, items, posts, tags, assignments, perspectives, versions, undone] = await scopedRead(session, [
         headStatement(session),
@@ -181,8 +179,8 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
         perspectiveStatement(session),
         session.prepare('SELECT entity, entity_key FROM item_versions WHERE user_id=? AND revision=?')
           .bind(user, undoTarget?.revision ?? 0),
-        session.prepare('SELECT 1 FROM operation_receipts WHERE user_id=? AND (undo_of=? OR legacy_undo_of=?)')
-          .bind(user, undoTarget?.operation_id ?? '', legacyUndoOf ?? ''),
+        session.prepare('SELECT 1 FROM operation_receipts WHERE user_id=? AND undo_of=?')
+          .bind(user, undoTarget?.operation_id ?? ''),
       ]);
       if (assignments.length > MAX_ITEM_ROWS) fail('state_too_large', 'Too many tag assignments to validate the graph.', 503);
       return {
@@ -205,12 +203,12 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       ]);
       return rows.length ? decodeReceipt(rows[0]) : null;
     },
-    async importedOperation(operation) {
+    async hasImportedOperation(operation) {
       const session = primary();
-      const [rows] = await scopedRead<{ disposition: string; body: string | null }>(session, [
-        session.prepare('SELECT disposition, body FROM legacy_undo_candidates WHERE user_id=? AND operation_id=?').bind(user, operation),
+      const [rows] = await scopedRead(session, [
+        session.prepare('SELECT 1 FROM imported_operation_ids WHERE user_id=? AND operation_id=?').bind(user, operation),
       ]);
-      return rows.length ? { disposition: rows[0].disposition, plan: rows[0].body === null ? null : JSON.parse(rows[0].body) } : null;
+      return rows.length !== 0;
     },
     async history(after, through, limit, cutoff) {
       const session = primary();
@@ -233,15 +231,15 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       const { receipt, payload } = stored;
       const revision = receipt.revision;
       const guard = session.prepare(`INSERT INTO operation_receipts
-        (user_id,operation_id,revision,canonical_payload,actor_id,actor_kind,committed_at,undo_of,delta,legacy_undo_of)
+        (user_id,operation_id,revision,canonical_payload,actor_id,actor_kind,committed_at,undo_of,delta)
         VALUES (?,?,COALESCE((SELECT h.revision+1 FROM item_head h CROSS JOIN item_credentials a
           WHERE h.user_id=? AND h.revision=? AND h.epoch=? AND a.issuer=? AND a.subject=? AND a.channel=?
             AND a.version=? AND a.actor_id=? AND a.actor_kind=? AND a.enabled=1 AND a.can_write=1
             AND unixepoch() < ? AND NOT EXISTS(
               SELECT 1 FROM migration_fences f WHERE f.user_id=h.user_id AND f.epoch=h.epoch AND f.released_at IS NULL
-            )), -1),?,?,?,?,?,?,?)`)
+            )), -1),?,?,?,?,?,?)`)
         .bind(user, receipt.operation_id, user, expected.revision, expected.epoch, issuer, subject, channel, version,
-          actor.id, actor.kind, expires, payload, actor.id, actor.kind, receipt.committed_at, receipt.undo_of, JSON.stringify(receipt.changes), receipt.legacy_undo_of ?? null);
+          actor.id, actor.kind, expires, payload, actor.id, actor.kind, receipt.committed_at, receipt.undo_of, JSON.stringify(receipt.changes));
       const changes = receipt.changes;
       const writes = changes.map(change => itemStatement(session, user, change));
       if (changes.length) {

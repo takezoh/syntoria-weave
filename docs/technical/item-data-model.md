@@ -34,7 +34,7 @@ A Perspective saves a query and an optional Item type. Evaluation reads the curr
 
 Web and MCP writes use schema version 2, an operation ID, and the expected store revision. The service checks the current receipt before planning a change. A replay with the same canonical input returns the saved receipt. Different input with the same operation ID fails.
 
-A commit advances the store revision and saves changed records, record version markers, the receipt, and the outbox event in one transaction. The receipt records the actor and before and after values. Undo checks the relevant record versions, checks current references, and writes a new receipt. Undo fails when it would discard a later edit or leave a Thread reply, Tag assignment, Perspective reference, or Item edge dangling.
+A commit advances the store revision and saves changed records, record version markers, the receipt, and the outbox event in one transaction. The receipt records the actor and before and after values. Undo applies to changes committed in the Item store. It checks the relevant record versions and current references and writes a new receipt. Undo fails when it would discard a later edit or leave a Thread reply, Tag assignment, Perspective reference, or Item edge dangling.
 
 `list_items` returns a store scope, revision, and change cursor. Subsequent snapshot pages use the same cursor. `get_changes` returns contiguous receipts through a fixed upper revision. A stale epoch or missing history requires a new snapshot. The Bot applies the Item deltas and advances its local cursor in one SQLite transaction. A Queue webhook or MCP live notification hints that a caller should reread the feed. The notification contains the committed revision. A live notification also includes the owner- and epoch-scoped cursor.
 
@@ -48,15 +48,15 @@ A commit advances the store revision and saves changed records, record version m
 | Tags | `tags` holds definitions and their parent IDs. `tag_assignments` uses `(user_id, item_id, tag_id)` with owner-scoped foreign keys. |
 | Perspective | `perspectives` stores the definition body and its owner, ID, and revision. The domain validates the referenced Items and Tags. |
 | Receipt and event | `operation_receipts` stores the canonical request and deltas. `item_versions` records the most recent revision by entity key. `item_outbox` stores enqueuing state. `item_subscriptions`, `item_deliveries`, and `item_dead_letters` track delivery and redrive. |
-| Import archive | `legacy_records` preserves the retained v10 rows. `legacy_undo_candidates` holds independent legacy operation IDs and safe Undo plans used during ordinary Item operations. |
+| Import archive | `legacy_records` preserves retained v10 rows. `imported_operation_ids` reserves independent legacy operation IDs for deduplication. |
 
 D1 retains source owner provenance in business, archive, and delivery keys. Foreign keys bind those records to the one owner and prevent importing unrelated rows. The pure transition code also checks compound cycles, lifecycle, and downstream references. The planner limits collection counts to 2,000 and a commit to 16 changed records or a 1,000,000-byte receipt. Large changes fail before commit.
 
 ## One-way import
 
-Import maps an Action and a Project to the same Item shape. Both retain their source ID. An ID collision between the source tables blocks import. A mixed-owner export blocks import. The converter maps project name to title, preserves the source ranks and Action fields, and records source rows separately. It converts a legacy Perspective filter to a query and compares the result against the source evaluator at a fixed instant. New writes accept query definitions. The evaluator handles version 1 definitions via the same query translation.
+Import maps an Action and a Project to the same Item shape. Both retain their source ID. An ID collision between the source tables blocks import. A mixed-owner export blocks import. The converter maps project name to title, preserves source ranks, placement, and Action fields, and records retained source rows separately. It translates a legacy Perspective filter to a query and compares membership with the source evaluator at a fixed instant. The View determines display order from its rules and explicit placement. Snapshot pages use Item IDs for stable traversal. Migration verifies the records and definitions independently of storage and retrieval order.
 
-The Item migration keeps independent legacy operation receipts and reserves their operation IDs to prevent reapplication. It derives Undo plans only where it can compare the affected before and after state safely. Runtime receipt lookup identifies a retained legacy ID with status `imported`. The staging assessment reports the counts of excluded Collaboration records, operation receipts and notification rows. Inspect a retained operation's original payload and result in a private backup with the [offline transfer command](cloudflare-candidate.md#synthetic-migration-and-recovery).
+The Item migration reserves independent legacy operation IDs to prevent reapplication. Runtime receipt lookup identifies these IDs with status `imported`. The migration discards old operation payloads, results, and inverse deltas. The staging assessment reports counts of excluded Collaboration records, mixed operation receipts, and notification rows. [Offline transfer](cloudflare-candidate.md#synthetic-migration-and-recovery)
 
 ## Effect boundaries
 

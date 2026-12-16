@@ -1,4 +1,4 @@
-import type { Item, ItemActor, ItemDelta, ItemPerspective, ItemReceipt, ItemSnapshot, ItemThreadPost } from '../data/types';
+import type { Item, ItemActor, ItemPerspective, ItemReceipt, ItemSnapshot, ItemThreadPost } from '../data/types';
 
 export type ItemHead = Readonly<{ revision: number; epoch: string; write_fenced: number }>;
 export type StoredItemReceipt = Readonly<{ payload: string; receipt: ItemReceipt }>;
@@ -18,10 +18,6 @@ export type ItemHistory = Readonly<{
   oldest: number | null;
   changes: readonly ItemReceipt[];
 }>;
-export type ImportedOperation = Readonly<{
-  disposition: string;
-  plan: Readonly<{ changes: readonly ItemDelta[]; references: readonly Item[] }> | null;
-}>;
 export type ItemCommit = Readonly<{ expected: ItemHead; stored: StoredItemReceipt }>;
 
 export interface ItemStore {
@@ -29,9 +25,9 @@ export interface ItemStore {
   page(after: string, limit: number, inbox: boolean): Promise<ItemPage>;
   thread(item: string, after: string, limit: number): Promise<readonly ItemThreadPost[]>;
   perspectives(): Promise<readonly ItemPerspective[]>;
-  snapshot(postItem?: string, undoTarget?: ItemReceipt, legacyUndoOf?: string): Promise<ItemMutationState>;
+  snapshot(postItem?: string, undoTarget?: ItemReceipt): Promise<ItemMutationState>;
   receipt(operation: string): Promise<StoredItemReceipt | null>;
-  importedOperation(operation: string): Promise<ImportedOperation | null>;
+  hasImportedOperation(operation: string): Promise<boolean>;
   history(after: number, through: number | null, limit: number, expiresBefore: string): Promise<ItemHistory>;
   commit(commit: ItemCommit): Promise<void>;
 }

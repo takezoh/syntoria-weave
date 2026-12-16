@@ -66,7 +66,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   const boundDatabase = await mf.getD1Database('DATA', 'items-bound');
   const d1Statements = (db, sql) => sql.trim().split(/;\s*\n/u).map(line => line.trim()).filter(Boolean).map(line => db.prepare(line));
   const capacityDatabases = await Promise.all(capacityFixtures.map(name => mf.getD1Database('DATA', name)));
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql']) {
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql']) {
     const schema = await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8');
     for (const db of [database, restoredDatabase, boundDatabase, ...capacityDatabases]) await db.batch(d1Statements(db, schema));
   }
@@ -193,7 +193,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   const currentCredentials = artifact.data.tables.item_credentials.filter(row => row.subject === 'web-a');
   const credentialLedger = { owner_id: user_id, credentials: currentCredentials };
 
-  const obsolete = { ...artifact, data: { ...artifact.data, version: 3 } };
+  const obsolete = { ...artifact, data: { ...artifact.data, version: 4 } };
   const archiveKeys = (await bucket.list()).objects.map(object => object.key);
   await assert.rejects(publishBackupObject(bucket, obsolete), /backup_manifest_mismatch/);
   assert.deepEqual((await bucket.list()).objects.map(object => object.key), archiveKeys);
