@@ -338,6 +338,32 @@ export function compareRecovery({ backup, admissions, observed_heads }, restored
   };
 }
 
+export async function applyD1Backup(database, backup) {
+  const { tables } = verifyBackup(backup);
+  const session = database.withSession('first-primary');
+  const populated = Object.keys(targetTables).map(table => 'EXISTS(SELECT 1 FROM ' + table + ')').join(' OR ');
+  const statements = [
+    session.prepare('PRAGMA defer_foreign_keys=ON'),
+    session.prepare("INSERT INTO user_heads (user_id,revision,epoch) SELECT '',-1,'' WHERE " + populated),
+  ];
+  for (const [table, columns] of Object.entries(targetTables)) {
+    const width = Math.floor(100 / columns.length);
+    for (let start = 0; start < tables[table].length; start += width) {
+      const rows = tables[table].slice(start, start + width);
+      if (!rows.every(row => exactKeys(row, columns))) throw new Error('target_shape_mismatch');
+      const bindings = rows.flatMap(row => columns.map(column => row[column]));
+      const values = '(' + columns.map(() => '?').join(',') + ')';
+      statements.push(session.prepare('INSERT INTO ' + table + ' (' + columns.join(',') + ') VALUES '
+        + rows.map(() => values).join(',')).bind(...bindings));
+    }
+  }
+  await session.batch(statements);
+  const readback = await captureD1Backup(database);
+  if (canonical(readback.manifest.table_digests) !== canonical(tableDigests(tables)))
+    throw new Error('d1_readback_mismatch');
+  return readback;
+}
+
 export function d1ImportSql(backup) {
   const { tables } = verifyBackup(backup);
   const literal = value => {

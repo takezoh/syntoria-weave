@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { unstable_readConfig } from 'wrangler';
-import { captureD1Backup, compareRecovery, createBackup, d1ImportSql, restoreBackup } from '../cloudflare-transfer.mjs';
+import { applyD1Backup, captureD1Backup, compareRecovery, createBackup, d1ImportSql, restoreBackup } from '../cloudflare-transfer.mjs';
 import { publishBackupObject, readBackupObject } from '../cloudflare-backup-object.mjs';
 
 const require = createRequire(import.meta.url);
@@ -52,16 +52,18 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   };
   const mf = new Miniflare(convertV4MiniflareOptions({
     workers: [{ ...common, name: 'items-a' }, { ...common, name: 'items-b' },
-      { ...common, name: 'items-restored', d1Databases: { DATA: 'synthetic-restored-d1' } }],
+      { ...common, name: 'items-restored', d1Databases: { DATA: 'synthetic-restored-d1' } },
+      { ...common, name: 'items-bound', d1Databases: { DATA: 'synthetic-bound-d1' } }],
     host: '127.0.0.1',
   }));
   t.after(() => mf.dispose());
   const database = await mf.getD1Database('DATA', 'items-a');
   const restoredDatabase = await mf.getD1Database('DATA', 'items-restored');
+  const boundDatabase = await mf.getD1Database('DATA', 'items-bound');
   const d1Statements = (db, sql) => sql.split(';').map(line => line.trim()).filter(Boolean).map(line => db.prepare(line));
   for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql']) {
     const schema = await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8');
-    for (const db of [database, restoredDatabase]) await db.batch(d1Statements(db, schema));
+    for (const db of [database, restoredDatabase, boundDatabase]) await db.batch(d1Statements(db, schema));
   }
   await database.batch([
     database.prepare("INSERT INTO user_heads VALUES ('user-a',0,'epoch-a'), ('user-b',0,'epoch-b')"),
@@ -235,6 +237,18 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.equal(Buffer.byteLength(JSON.stringify(atLimit.value)), 1_000_000);
   assert.equal((await put(receiptFail, key(5000), 0, { ...root(1), title: title + 'a' })).error.code, 'change_too_large');
   assert.equal((await rpc(workerA, receiptFail, 'list_items', {})).revision, 0);
+  const largeNote = '𝌆\n'.repeat(20_000) + '\0\ud800';
+  const largeNoteJwt = await seed('large-note', []);
+  const note = await put(largeNoteJwt, key(6000), 0, { kind: 'put_item', id: key(6001), title: 'Note', notes: largeNote });
+  assert.equal(note.changes[0].after.notes, largeNote);
+  const largeBackup = await captureD1Backup(database);
+  assert.throws(() => d1ImportSql(largeBackup), /sql_statement_budget_exceeded/);
+  const imported = await applyD1Backup(boundDatabase, largeBackup);
+  assert.deepEqual(imported.manifest, largeBackup.manifest);
+  await assert.rejects(applyD1Backup(boundDatabase, largeBackup));
+  assert.deepEqual((await captureD1Backup(boundDatabase)).manifest, largeBackup.manifest);
+  const boundWorker = await mf.getWorker('items-bound');
+  assert.equal((await rpc(boundWorker, largeNoteJwt, 'list_items', {})).items[0].notes, largeNote);
 
   t.diagnostic(JSON.stringify({ elapsed_ms: {
     cascade_16_at_2000: cascade.durations, warmed_query_2000: projection.durations, receipt_1000000: atLimit.durations,

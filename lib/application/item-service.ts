@@ -174,7 +174,7 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
       if (!legacy) return { status: 'unknown' };
       if (legacy.payload !== args.legacy_canonical_payload) fail('operation_id_reused', 'The preserved payload does not match.', 409);
       return { status: 'committed', legacy_result: legacy.result,
-        undo_disposition: (await store.legacyUndo(key))?.disposition ?? 'archive_only' };
+        migration_undo_disposition: (await store.legacyUndo(key))?.disposition ?? 'archive_only' };
     }
     return { status: 'unknown' };
   }

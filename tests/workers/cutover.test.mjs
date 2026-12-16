@@ -118,7 +118,7 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   assert.deepEqual(await rpc('undo_item_change', undoArgs), reverted);
   assert.equal((await rpc('undo_item_change', { ...undoArgs, operation_id: crypto.randomUUID(), expected_revision: 4 })).error.code, 'not_undoable');
   const oldInputs = source.transfer.tables['state.operations'].find(row => row.operation_id === edit).canonical_payload;
-  assert.equal((await rpc('get_item_operation', { operation_id: edit, legacy_canonical_payload: oldInputs })).undo_disposition, 'convertible');
+  assert.equal((await rpc('get_item_operation', { operation_id: edit, legacy_canonical_payload: oldInputs })).migration_undo_disposition, 'convertible');
 
   const wrongSource = structuredClone(source);
   wrongSource.inventory.tables['state.webhook_deliveries'] = [];
