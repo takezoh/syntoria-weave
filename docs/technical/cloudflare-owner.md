@@ -1,0 +1,20 @@
+# Ownership in the Cloudflare candidate
+
+Weave began as a personal task list. The original Sites and D1 runtime could partition data for multiple authenticated owners. The later Access deployment selected one existing owner for both browser and MCP. The Cloudflare candidate uses that deployment boundary: one immutable owner per D1 database with independently revocable credentials.
+
+| Evidence | Scope |
+| --- | --- |
+| `dee0731:PRODUCT.md` describes individuals and a personal task list, and excludes team project management. The initial MVP requirements include user data isolation. `fa82c91:INSTALL.md` describes a personal installation. | Product intent and installation |
+| `dee0731:lib/server/auth.ts` derives the owner from the authenticated Sites user header, and `dee0731:db/schema.ts` includes the owner in action and catalog keys. `93bffa4` adds owner-bound storage and regression tests. | The initial implementation could represent multiple owners. Owner keys prevented cross-owner access. |
+| `3008c09` requires the configured GitHub identity, explicit connection approval, and a local issuer/subject mapping. `92f4fa0:infra/runtime-input.example.json` still illustrates Gate. The Access input documented in `92f4fa0:docs/technical/access-deployment.md` has one owner email and one durable issuer/subject pair. | OAuth clients and credential registrations can multiply without adding people or data owners. |
+| `92f4fa0:lib/server/node/access-authentication.ts` selects the existing owner before choosing a browser or shared AI actor. `92f4fa0:tests/postgres/access-authentication.test.mjs` verifies the same owner across subjects and separate audiences. `92f4fa0:tests/postgres/user-identity-migration.test.mjs` and `collaboration.test.mjs` verify that underlying PostgreSQL data can still be isolated across distinct owners. | The Access deployment is single-owner. The legacy storage and Gate paths retain explicit ownership boundaries. |
+
+## Candidate contract
+
+- `item_head` permits one immutable owner ID and one revision and epoch. The Worker pins that ID through private deployment config. The current store port and Item rules receive capabilities, actor, revision, and time. No request input selects a tenant.
+- Humans must present the configured owner's signed email and a credential matching the verified issuer, subject, and channel. An MCP Bot must present its own explicitly allowed Access service assertion. Per-credential versions and capabilities protect write races and end revoked live streams. Historical client labels remain on imported provenance.
+- The candidate uses a single stream concurrency limit per isolate. The store scope protects pending Web and MCP App writes and Bot checkpoints against changing stores. The change cursor and Queue messages carry provenance and epoch to reject stale or unrelated state. All authorized credentials see the same Item revision.
+- The candidate has one reconciliation fence for the current epoch and checks it in the write transaction and Queue selection. The candidate has no runtime write toggle or tenant-wide credential operation.
+- Transfer accepts exactly one source owner. It rejects mixed state or identity exports and blocks release on an unrelated operational ledger row. Destination rows and backup manifests retain the original scope. Recovery requires the current credential ledger for that same owner, preserves independent imported IDs and Item-store receipts, and starts under a new epoch and fence.
+
+The one-way v10 import remains available. Use a fresh D1 schema and format 5 logical backups for this candidate. Keep any older candidate database or backup under its matching artifact for offline inspection. Leave incomplete browser drafts and old Bot checkpoint files intact when switching to the new candidate. The existing Node and PostgreSQL paths still serve as the legacy source and retain their current authentication and storage contracts. [Item storage](item-data-model.md) · [Operational procedures](cloudflare-candidate.md)

@@ -1,37 +1,20 @@
 import type { Action, CatalogIdentityLedger, Change, Perspective, PerspectiveFilter, PerspectiveQuery, Project, Snapshot, Tag } from '../data/types';
 import { perspectiveReferenceIds, validatePerspectiveQueryReferences } from './perspective-query';
+import { orderByContainment } from './order';
+import { fail, object, exact, catalogName, text, description, actionTitle, id, zone, instant, dateDefer, actionOrder, booleanFlag, perspectiveFilter } from './values';
+export { ActionError, fail, object, exact, catalogName, text, description, actionTitle, id, zone, instant, dateDefer, actionOrder, booleanFlag, canonical, perspectiveFilter } from './values';
 
-export class ActionError extends Error {
-  constructor(public code: string, message: string, public status = 400) { super(message); }
-}
 type Mutable<T> = T extends readonly (infer Item)[] ? Mutable<Item>[] : T extends object ? { -readonly [Key in keyof T]: Mutable<T[Key]> } : T;
 type WorkingSnapshot = Mutable<Snapshot>;
-export function fail(code:string,message:string,status=400):never {throw new ActionError(code,message,status);}
-export function object(value:unknown):Record<string,unknown> {if(!value||typeof value!=='object'||Array.isArray(value))fail('invalid_input','入力の形式が不正です。');return value as Record<string,unknown>;}
-export function exact(o:Readonly<Record<string,unknown>>,keys:readonly string[]) {if(Object.keys(o).some(k=>!keys.includes(k)))fail('invalid_input','未知の入力項目があります。');}
-/** Catalog names follow the current required-name contract. */
-export function catalogName(v:unknown) {return text(v,200);}
-export function text(v:unknown,max=200) {if(typeof v!=='string'||!v.trim()||v.length>max)fail('invalid_input','文字列の入力を確認してください。');return v.trim();}
-/** Caller-controlled context is preserved exactly, including empty text and whitespace. */
-export function description(v:unknown):string {if(typeof v!=='string'||v.length>65536)fail('invalid_input','説明は65536文字以内の文字列で指定してください。');return v;}
 /** Action metadata is exact caller-provided text, separate from human-facing notes. */
 export function actionMetadata(v:unknown):string {if(typeof v!=='string'||v.length>65536)fail('invalid_input','メタデータは65536文字以内の文字列で指定してください。');return v;}
 export const MAX_OPERATION_SUMMARY_LENGTH=500;
 /** A caller's own description of a write: exact nonempty text, displayed as a claim beside the actual changes. */
 export function operationSummary(v:unknown):string|null {if(v===undefined)return null;if(typeof v!=='string'||!v.trim()||v.length>MAX_OPERATION_SUMMARY_LENGTH)fail('invalid_input','summary must be nonempty text of at most 500 characters.');return v;}
 export function integer(v:unknown) {if(!Number.isSafeInteger(v)||Number(v)<0)fail('invalid_input','版が不正です。');return Number(v);}
-export function actionTitle(v:unknown) {return text(v,200);}
 export function initialTagIds(s:Snapshot,v:unknown):string[] {if(v===undefined)return [];if(!Array.isArray(v))fail('invalid_input','tag_ids must be an array.');const ids=v.map(id);if(new Set(ids).size!==ids.length)fail('invalid_input','tag_ids must be unique.');for(const gid of ids)if(!s.tags.some(x=>x.id===gid))fail('not_found','タグがありません。',404);return ids;}
-export function id(v:unknown) {const s=text(v,80);if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s))fail('invalid_input','IDが不正です。');return s;}
 /** Classify every requested Action, including selected ancestors and descendants. */
 export function classificationTargets<T extends Action>(s:{actions:readonly T[]},p:Record<string,unknown>):T[] {if(Object.hasOwn(p,'id')===Object.hasOwn(p,'ids'))fail('invalid_input','Specify exactly one of id or ids.');if(Object.hasOwn(p,'id'))return [anyAction(s,p.id)];if(!Array.isArray(p.ids)||!p.ids.length)fail('invalid_input','ids must be a nonempty array.');const ids=p.ids.map(id);if(new Set(ids).size!==ids.length)fail('invalid_input','ids must be unique.');return ids.map(value=>anyAction(s,value));}
-export function zone(v:unknown) {const s=text(v,100);try{new Intl.DateTimeFormat('en',{timeZone:s}).format(0);}catch{fail('invalid_input','タイムゾーンが不正です。');}return s;}
-export function instant(v:unknown):string|null {if(v===null)return null;const s=text(v,100);const day=s.slice(0,10);if(!Number.isFinite(Date.parse(day+'T00:00:00Z'))||new Date(day+'T00:00:00Z').toISOString().slice(0,10)!==day)fail('invalid_input','日付が不正です。');if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)$/.test(s)||!Number.isFinite(Date.parse(s)))fail('invalid_input','日時にはタイムゾーンを含めてください。');return new Date(s).toISOString();}
-export function dateDefer(date:unknown,tz:string|null) {if(!tz)fail('timezone_required','先にタイムゾーンを確認してください。');const d=text(date,10);if(!/^\d{4}-\d\d-\d\d$/.test(d))fail('invalid_input','日付が不正です。');const target=Date.parse(d+'T09:00:00Z');if(!Number.isFinite(target)||new Date(target).toISOString().slice(0,10)!==d)fail('invalid_input','日付が不正です。');
- const fmt=new Intl.DateTimeFormat('sv-SE',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
- // Search possible offsets, rejecting nonexistent/ambiguous wall times.
- const matches:number[]=[];for(let offset=-14*60;offset<=14*60;offset+=15){const n=target-offset*60000;if(fmt.format(n)===d+' 09:00:00')matches.push(n);}
- if(matches.length!==1)fail('ambiguous_time','このローカル時刻を一意に解決できません。時刻を明示してください。');return new Date(matches[0]).toISOString();}
 function action<T extends Action>(s:{actions:readonly T[]},v:unknown) {return anyAction(s,v);}
 function anyAction<T extends Action>(s:{actions:readonly T[]},v:unknown) {const t=s.actions.find(t=>t.id===id(v));if(!t)fail('not_found','対象アクションがありません。',404);return t;}
 type HierarchyNode=Readonly<{id:string;name:string;parent_id:string|null}>;
@@ -54,23 +37,10 @@ export function markCatalogIdentity(s:Snapshot,kind:CatalogIdentityLedger['kind'
  if(!found)ledger.push({kind,identity:key,revision});
  return ledger;
 }
-/** Order is a nonnegative sibling rank, with ID as a deterministic tie breaker. */
-export function actionOrder(value:unknown):number {if(!Number.isSafeInteger(value)||Number(value)<0)fail('invalid_input','順序は0以上の安全な整数で指定してください。');return Number(value);}
-export function booleanFlag(value:unknown):boolean {if(typeof value!=='boolean')fail('invalid_input','Flagは真偽値で指定してください。');return value;}
 function nextOrder(s:Snapshot,parent:string|null,projectId:string|null,exclude?:string):number {const peers=s.actions.filter(t=>t.id!==exclude&&t.parent_id===parent&&(parent!==null||t.project_id===projectId));return actionOrder(peers.length?peers.reduce((max,t)=>Math.max(max,t.order),0)+1:0);}
 /** Render roots by project, then siblings by rank; descendants immediately follow parents. */
-export function orderedActions(s:Snapshot):Action[] {const compare=(a:Action,b:Action)=>a.order-b.order||(a.id<b.id?-1:a.id>b.id?1:0);const children=new Map<string|null,Action[]>();for(const t of s.actions){const group=children.get(t.parent_id)??[];group.push(t);children.set(t.parent_id,group);}for(const group of children.values())group.sort(compare);const roots=children.get(null)??[];roots.sort((a,b)=>((a.project_id??'')<(b.project_id??'')?-1:(a.project_id??'')>(b.project_id??'')?1:0)||compare(a,b));const out:Action[]=[];const visit=(t:Action)=>{out.push(t);for(const child of children.get(t.id)??[])visit(child);};for(const root of roots)visit(root);return out;}
+export function orderedActions<T extends Action>(s:{readonly actions:readonly T[]}):T[] {return orderByContainment(s.actions, row => row.order);}
 export function ancestors<T extends Action>(s:{actions:readonly T[]},t:T):T[] {const out:T[]=[];let p=t.parent_id;while(p){const a=s.actions.find(x=>x.id===p);if(!a||out.some(x=>x.id===p)||a.id===t.id)fail('invalid_graph','親子関係が不正です。');out.push(a);p=a.parent_id;}return out;}
-/** Saved views contain strict AND predicates, never a display or order override. */
-export function perspectiveFilter(value:unknown):PerspectiveFilter {
- const input=object(value);exact(input,['statuses','is_deferred','flagged','project_id','tag_id','include_descendants']);
- const filter:Mutable<PerspectiveFilter>={};
- if('statuses' in input){if(!Array.isArray(input.statuses)||input.statuses.some(v=>!['active','on-hold','completed','dropped'].includes(v))||new Set(input.statuses).size!==input.statuses.length)fail('invalid_input','statusesは重複のない状態の配列で指定してください。');filter.statuses=[...input.statuses] as Action['status'][];}
- for(const key of ['is_deferred','flagged','include_descendants'] as const)if(key in input){if(typeof input[key]!=='boolean')fail('invalid_input',key+'は真偽値で指定してください。');filter[key]=input[key];}
- if('project_id' in input)filter.project_id=input.project_id===null?null:id(input.project_id);
- if('tag_id' in input)filter.tag_id=id(input.tag_id);
- return filter;
-}
 function workingPerspectiveFilter(value:unknown):Mutable<PerspectiveFilter> {return structuredClone(perspectiveFilter(value)) as Mutable<PerspectiveFilter>;}
 type MutablePerspectiveDefinition={filter:Mutable<PerspectiveFilter>;definition_version:1}|{query:Mutable<PerspectiveQuery>;definition_version:2};
 function perspectiveDefinition(s:Snapshot,p:Record<string,unknown>):MutablePerspectiveDefinition {
@@ -187,4 +157,3 @@ export function change(s:Snapshot,c:Change,now:string):Snapshot {
  else fail('unknown_kind','未対応の操作です。');
  for(const t of new Set(touched)){t.revision++;t.updated_at=now;}for(const x of new Set(touchedProjects)){x.revision=nextGeneration();x.updated_at=now;}for(const x of new Set(touchedTags)){x.revision=nextGeneration();x.updated_at=now;}validateGraph(n);return n;
 }
-export function canonical(v:unknown):string {if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical((v as Record<string,unknown>)[k])).join(',')+'}';return JSON.stringify(v);}

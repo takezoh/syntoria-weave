@@ -1,0 +1,15 @@
+{
+  "name": "action-tools",
+  "appOrigin": "https://items.example.com",
+  "mcpOrigin": "https://items-mcp.example.com",
+  "accessIssuer": "https://access.example.com",
+  "authorizationServer": "https://access.example.com",
+  "webAudience": "REPLACE_WEB_AUDIENCE",
+  "mcpAudience": "REPLACE_MCP_AUDIENCE",
+  "ownerId": "example-owner",
+  "ownerEmail": "owner@example.com",
+  "databaseName": "action-tools",
+  "databaseId": "00000000-0000-0000-0000-000000000000",
+  "queue": "item-changes",
+  "deadLetterQueue": "item-changes-dead"
+}

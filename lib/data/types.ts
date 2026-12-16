@@ -1,7 +1,8 @@
 /** Shared data contracts. Keep this module free of runtime values and capabilities. */
 export type DeepReadonly<T> = T extends readonly (infer Item)[] ? readonly DeepReadonly<Item>[] : T extends object ? { readonly [Key in keyof T]: DeepReadonly<T[Key]> } : T;
 
-export type ActionStatus = 'active' | 'on-hold' | 'completed' | 'dropped';
+export type ItemStatus = 'active' | 'on-hold' | 'completed' | 'dropped';
+export type ActionStatus = ItemStatus;
 
 export type Action = Readonly<{
   id: string;
@@ -249,3 +250,61 @@ export type RecentChangePage = Readonly<{
 export type UndoAvailability = 'available' | 'conflict' | 'undone' | 'not_undoable';
 /** A recent change as `list_recent_changes` returns it. */
 export type RecentChangeItem = RecentChange & Readonly<{ undo: Readonly<{ status: UndoAvailability }> }>;
+
+export type ItemType = 'action' | 'project';
+export type Item = Readonly<{
+  id: string;
+  title: string;
+  status: ItemStatus;
+  parent_id: string | null;
+  project_id: string | null;
+  due_at: string | null;
+  defer_until: string | null;
+  flagged: boolean;
+  notes: string;
+  metadata: string;
+  order: number;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  description: string;
+  provenance: Readonly<{ created_by: ItemProvenanceActor | null; updated_by: ItemProvenanceActor | null }>;
+}> & (
+  | Readonly<{ type: 'project'; project_order: number }>
+  | Readonly<{ type: 'action'; project_order: number | null }>
+);
+
+export type ItemActor = Readonly<{ id: string; kind: 'user' | 'bot' }>;
+export type ItemProvenanceActor = Readonly<{ id: string | null; kind: ItemActor['kind'] | 'client' }>;
+export type ItemThreadPost = Readonly<{
+  id: string;
+  item_id: string;
+  reply_to: string | null;
+  text: string;
+  author: ItemActor;
+  created_at: string;
+  revision: number;
+}>;
+export type ItemTagAssignment = Readonly<{ item_id: string; tag_id: string; revision: number }>;
+export type ItemPerspective = Readonly<{ definition: Perspective; type: ItemType | null }>;
+export type ItemSnapshot = Readonly<{
+  items: readonly Item[];
+  posts: readonly ItemThreadPost[];
+  tags: readonly Tag[];
+  assignments: readonly ItemTagAssignment[];
+  perspectives: readonly ItemPerspective[];
+}>;
+export type ItemDelta =
+  | (EntityDelta<Item> & { readonly table: 'items' })
+  | (EntityDelta<ItemThreadPost> & { readonly table: 'posts' })
+  | (EntityDelta<Tag> & { readonly table: 'tags' })
+  | (EntityDelta<ItemTagAssignment> & { readonly table: 'assignments' })
+  | (EntityDelta<ItemPerspective> & { readonly table: 'perspectives' });
+export type ItemReceipt = Readonly<{
+  operation_id: string;
+  revision: number;
+  actor: ItemActor;
+  committed_at: string;
+  undo_of: string | null;
+  changes: readonly ItemDelta[];
+}>;

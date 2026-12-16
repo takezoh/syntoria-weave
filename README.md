@@ -80,4 +80,4 @@ See [Product and usage](PRODUCT.md) for the meaning of these building blocks.
 
 Syntoria Weave's source code is released under the [MIT License](LICENSE). Bundled third-party files keep their own licenses.
 
-[Product and usage](PRODUCT.md) · [Architecture](ARCHITECTURE.md) · [Development and verification](docs/development.md)
+[Product and usage](PRODUCT.md) · [Architecture](ARCHITECTURE.md) · [Development and verification](docs/development.md) · [Item data model for the Cloudflare candidate](docs/technical/item-data-model.md)

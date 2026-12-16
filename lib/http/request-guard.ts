@@ -1,4 +1,4 @@
-import {fail} from '../domain/core';
+import {fail} from '../domain/values';
 
 /** Largest accepted request body; enforced against the actual bytes, not only Content-Length. */
 export const MAX_REQUEST_BODY_BYTES = 1048576;

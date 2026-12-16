@@ -51,6 +51,8 @@ After `pnpm build`, `pnpm test:node:built` starts `dist/server/index.mjs` as a s
 
 Terraform formatting and validation establish configuration consistency, not resource creation, IAM effectiveness, capacity, provider compatibility, deployed latency or disaster recovery. The runbook names these remaining environment checks.
 
+The optional `pnpm build:worker` and `pnpm test:worker:built` run the candidate artifact in workerd with Miniflare D1, synthetic JWT signing keys and fixture data. The ordinary `pnpm check` includes `tests/workers/` for Worker routes, domain semantics, the Web relay under DOM simulation, Queue adapter behavior with synthetic ports and local conversion from real PostgreSQL. Hosted Access, D1, Queues and R2 have separate acceptance requirements. See [Cloudflare Worker candidate](cloudflare-candidate.md).
+
 ## Actual Gate integration
 
 Build the sibling Gate checkout and start a loopback Firestore Emulator for project `demo-gate-test`, database `(default)`. Run `FIRESTORE_EMULATOR_HOST=127.0.0.1:55435 GATE_TEST_ROOT=../syntoria-gate node --import ./scripts/testing/register-loader.mjs scripts/testing/verify-gate-integration.mjs`. This explicit harness is separate from ordinary tests, which do not require the sibling checkout or emulator. No sibling dependency is present in production artifacts.

@@ -242,7 +242,7 @@ const privateComposition = {
 };
 
 /** Exact reviewed location for native SQL; every other module must use named domain operations. */
-const sqlAllowlist = new Set(['lib/adapters/d1-action-store.ts','lib/adapters/postgres/action-store.ts','lib/adapters/postgres/mcp-subscriptions.ts','lib/adapters/postgres/webhook-store.ts','lib/adapters/postgres/webhook-outbox.ts','lib/adapters/postgres/webhook-delivery-store.ts','lib/adapters/postgres/identity-store.ts','lib/adapters/postgres/migrations.ts','lib/adapters/postgres/transfer.ts','lib/mcp/local/state-store.mjs']);
+const sqlAllowlist = new Set(['lib/adapters/d1-action-store.ts','lib/adapters/d1/item-store.ts','lib/adapters/d1/item-events.ts','lib/adapters/postgres/action-store.ts','lib/adapters/postgres/mcp-subscriptions.ts','lib/adapters/postgres/webhook-store.ts','lib/adapters/postgres/webhook-outbox.ts','lib/adapters/postgres/webhook-delivery-store.ts','lib/adapters/postgres/identity-store.ts','lib/adapters/postgres/migrations.ts','lib/adapters/postgres/transfer.ts','lib/mcp/local/state-store.mjs']);
 
 const rawSqlLocation = {
   meta: { type: 'problem', schema: [], messages: { sql: 'Raw SQL ({{what}}) is confined to the approved adapter; use a closed descriptor or a reviewed named operation.' } },
@@ -266,6 +266,8 @@ const rawSqlLocation = {
 
 // Privileged dependencies are permitted per edge, never by exempting an entire importer.
 const capabilityEdges = new Map([
+ ['lib/server/worker/entry.ts',new Set(['lib/adapters/d1/item-store','lib/server/worker/access','lib/server/worker/events','lib/server/worker/item-sse'])],
+ ['lib/server/worker/events.ts',new Set(['lib/adapters/d1/item-events','lib/server/worker/access'])],
  ['lib/adapters/postgres/mcp-subscriptions.ts',new Set(['lib/server/node/principal','lib/server/node/mcp-subscriptions'])],
  ['lib/server/node/mcp-subscriptions.ts',new Set(['lib/server/node/principal'])],
  ['lib/adapters/postgres/webhook-store.ts',new Set(['lib/server/node/principal'])],

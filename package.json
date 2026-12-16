@@ -30,7 +30,15 @@
     "start:local-mcp": "node scripts/start-local-mcp.mjs",
     "test:postgres": "node scripts/testing/run-tests.mjs postgres",
     "db:admin": "node dist/server/admin.mjs",
-    "test:node:built": "node --import ./scripts/testing/register-loader.mjs scripts/testing/verify-node-built.mjs"
+    "test:node:built": "node --import ./scripts/testing/register-loader.mjs scripts/testing/verify-node-built.mjs",
+    "build:worker": "node scripts/build-worker.mjs",
+    "test:worker:built": "node --import ./scripts/testing/register-loader.mjs --test scripts/testing/verify-worker-built.mjs",
+    "db:worker:cutover": "node --import ./scripts/testing/register-loader.mjs scripts/cloudflare-cutover.mjs",
+    "db:worker:transfer": "node --import ./scripts/testing/register-loader.mjs scripts/cloudflare-transfer.mjs",
+    "bot:worker:sync": "node scripts/item-bot.mjs",
+    "render:worker-config": "node scripts/render-worker-config.mjs",
+    "db:worker:redrive": "node scripts/cloudflare-redrive.mjs",
+    "db:worker:capture:local": "node --import ./scripts/testing/register-loader.mjs scripts/cloudflare-capture.mjs"
   },
   "dependencies": {
     "fastify": "^5.12.7",
@@ -73,7 +81,8 @@
     "typescript": "5.9.3",
     "typescript-eslint": "8.59.3",
     "vaul": "^1.1.2",
-    "vite": "8.0.13"
+    "vite": "8.0.13",
+    "wrangler": "4.171.1"
   },
   "type": "module",
   "packageManager": "pnpm@11.25.0"
