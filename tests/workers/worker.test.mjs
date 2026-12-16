@@ -1,0 +1,290 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { createItemBotStore, createMcpItemReader, syncItemBot } from '../../scripts/item-bot.mjs';
+import { createItemWorker } from '../../lib/server/worker/entry.ts';
+
+const origin = 'https://items.example.test';
+const issuer = 'https://team.example.test';
+const item = '11111111-1111-4111-8111-111111111111';
+const operation = '22222222-2222-4222-8222-222222222222';
+
+function sqliteBinding(sqlite) {
+  return {
+    withSession() { return this; },
+    prepare(sql) {
+      const bind = (...values) => ({
+        first: async () => sqlite.prepare(sql).get(...values) ?? null,
+        all: async () => ({ results: sqlite.prepare(sql).all(...values) }),
+        run: async () => sqlite.prepare(sql).run(...values),
+        runInBatch() {
+          const statement = sqlite.prepare(sql);
+          return { success: true, results: statement.all(...values) };
+        },
+      });
+      return { bind, ...bind() };
+    },
+    async batch(statements) {
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const results = statements.map(statement => statement.runInBatch());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+}
+
+async function fixture(t, options = {}) {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql'])
+    sqlite.exec(readFileSync(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
+  sqlite.exec(`
+    INSERT INTO user_heads VALUES ('owner-a', 0, 'epoch-a'), ('owner-b', 0, 'epoch-b');
+    INSERT INTO admissions VALUES
+      ('https://team.example.test', 'alice', 'web', 'owner-a', 'person-a', 'user', 1, 1, 1),
+      ('https://team.example.test', 'alice-mcp', 'mcp', 'owner-a', 'client-a', 'client', 1, 1, 1),
+      ('https://team.example.test', 'bob', 'mcp', 'owner-b', 'bot-b', 'bot', 1, 1, 0);
+  `);
+  const pair = await generateKeyPair('RS256');
+  const keys = createLocalJWKSet({ keys: [await exportJWK(pair.publicKey)] });
+  const worker = createItemWorker({ keys, now: () => new Date().toISOString(), ...options });
+  const env = {
+    DATA: sqliteBinding(sqlite),
+    ASSETS: { fetch: async () => new Response('synthetic asset') },
+    APP_ORIGIN: origin,
+    ACCESS_ISSUER: issuer,
+    WEB_AUDIENCE: 'web',
+    MCP_AUDIENCE: 'mcp',
+    WRITE_MODE: 'enabled',
+  };
+  const token = async (subject, audience, expires = '5m') => new SignJWT({})
+    .setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer).setSubject(subject)
+    .setAudience(audience).setIssuedAt().setExpirationTime(expires).sign(pair.privateKey);
+  const browser = await token('alice', 'web');
+  const mcp = await token('alice-mcp', 'mcp');
+  const bot = await token('bob', 'mcp');
+  const request = (path, { headers = {}, body, host = origin, context } = {}) =>
+    worker.fetch(new Request(host + path, {
+      headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+      method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
+    }), env, context);
+  const rpc = (name, args, jwt = mcp) => request('/mcp', {
+    headers: { authorization: 'Bearer ' + jwt },
+    body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+  });
+  return { sqlite, token, request, rpc, browser, mcp, bot, worker, env };
+}
+
+test('the Worker binds Access subjects to a channel and blocks browser writes without same-origin CSRF', async t => {
+  const { token, request, browser, mcp } = await fixture(t);
+  const headers = { 'cf-access-jwt-assertion': browser };
+  assert.equal((await request('/api/session', { headers: { 'x-user-id': 'owner-a' } })).status, 401);
+  assert.equal((await request('/api/session', { headers: { 'cf-access-jwt-assertion': mcp } })).status, 401);
+  assert.equal((await request('/mcp', { headers })).status, 401);
+  assert.equal((await request('/mcp', { headers: { authorization: 'Bearer ' + browser } })).status, 401);
+  assert.equal((await request('/mcp', { headers: { authorization: 'Bearer ' + await token('bob', ['web', 'mcp']) } })).status, 401);
+  assert.equal((await request('/mcp', { headers: { authorization: 'Bearer ' + await token('bob', 'mcp', '-1s') } })).status, 401);
+  assert.equal((await request('/api/session', { headers, host: 'https://direct.example.test' })).status, 404);
+  assert.equal((await request('/', { headers })).status, 200);
+  const session = await request('/api/session', { headers });
+  assert.equal(session.status, 200);
+  const { csrf_token } = await session.json();
+  const body = { name: 'apply_item_change', arguments: { schemaVersion: 2, operation_id: operation, expected_revision: 0, change: { kind: 'put_item', id: item, type: 'action', title: 'Synthetic item' } } };
+  assert.equal((await request('/api/items', { headers, body })).status, 403);
+  assert.equal((await request('/api/items', { headers: { ...headers, origin: 'https://attacker.example.test', 'x-csrf-token': csrf_token }, body })).status, 403);
+  assert.equal((await request('/api/items', { headers: { ...headers, origin, 'x-csrf-token': csrf_token }, body })).status, 200);
+});
+
+test('the Worker shares Item writes across web and MCP with replay, stale rejection and user isolation', async t => {
+  const { sqlite, rpc, bot } = await fixture(t);
+  const args = { schemaVersion: 2, operation_id: operation, expected_revision: 0, change: { kind: 'put_item', id: item, type: 'project', title: 'Synthetic project' } };
+  const result = async (...input) => (await (await rpc(...input)).json()).result.structuredContent;
+  const first = await result('apply_item_change', args);
+  assert.equal(first.revision, 1);
+  assert.deepEqual(await result('apply_item_change', args), first);
+  const different = { ...args, change: { ...args.change, title: 'Other' } };
+  assert.equal((await result('apply_item_change', different)).error.code, 'operation_id_reused');
+  assert.equal((await result('apply_item_change', { ...different, operation_id: '33333333-3333-4333-8333-333333333333' })).error.code, 'revision_conflict');
+  assert.deepEqual((await result('list_items', {}, bot)).items, []);
+  assert.equal((await result('apply_item_change', args, bot)).error.code, 'insufficient_scope');
+  sqlite.exec("UPDATE admissions SET enabled=0, version=2 WHERE subject='alice-mcp'");
+  assert.equal((await rpc('list_items', {})).status, 403);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM operation_receipts').get().count, 1);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM item_outbox').get().count, 1);
+});
+
+
+test('Undo rejects both a dependent post and a dependent reply before any storage writes', async t => {
+  const { sqlite, rpc } = await fixture(t);
+  const post = '33333333-3333-4333-8333-333333333333';
+  const reply = '44444444-4444-4444-8444-444444444444';
+  const postOp = '55555555-5555-4555-8555-555555555555';
+  const replyOp = '66666666-6666-4666-8666-666666666666';
+  const undoOp = '77777777-7777-4777-8777-777777777777';
+  const result = async (...input) => (await (await rpc(...input)).json()).result.structuredContent;
+  const apply = (operation_id, expected_revision, change) => result('apply_item_change', {
+    schemaVersion: 2, operation_id, expected_revision, change,
+  });
+  const undo = undo_of => result('undo_item_change', {
+    schemaVersion: 2, operation_id: undoOp, expected_revision: 3, undo_of,
+  });
+  assert.equal((await apply(operation, 0, { kind: 'put_item', id: item, title: 'Item' })).revision, 1);
+  assert.equal((await apply(postOp, 1, { kind: 'post_thread', id: post, item_id: item, text: 'Post' })).revision, 2);
+  assert.equal((await apply(replyOp, 2, { kind: 'post_thread', id: reply, item_id: item, reply_to: post, text: 'Reply' })).revision, 3);
+  assert.equal((await undo(operation)).error.code, 'undo_conflict');
+  assert.equal((await undo(postOp)).error.code, 'undo_conflict');
+  assert.equal(sqlite.prepare("SELECT revision FROM user_heads WHERE user_id='owner-a'").get().revision, 3);
+  assert.equal((await result('list_item_thread', { item_id: item })).posts.length, 2);
+});
+
+test('type changes preserve tags, placement and Threads, and the change feed fixes its page fence', async t => {
+  const { sqlite, rpc, bot } = await fixture(t);
+  const key = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000000';
+  const invoke = async (...input) => (await (await rpc(...input)).json()).result.structuredContent;
+  const apply = (expected_revision, change) => invoke('apply_item_change', {
+    schemaVersion: 2, expected_revision, operation_id: key(expected_revision + 30), change,
+  });
+  const first = await invoke('list_items', {}, undefined);
+  assert.equal(first.revision, 0);
+  assert.equal((await apply(0, { kind: 'put_item', id: key(1), type: 'project', title: 'Parent', project_order: 7 })).revision, 1);
+  assert.equal((await apply(1, { kind: 'put_item', id: key(2), type: 'project', title: 'Member', project_id: key(1) })).revision, 2);
+  const page = await invoke('get_changes', { cursor: first.change_cursor, limit: 1 });
+  assert.equal(page.through_revision, 2);
+  assert.deepEqual(page.changes.map(row => row.revision), [1]);
+  assert.equal(page.has_more, true);
+  assert.equal((await apply(2, { kind: 'post_thread', id: key(3), item_id: key(1), text: 'Parent thread' })).revision, 3);
+  assert.equal((await apply(3, { kind: 'put_tag', id: key(4), name: 'Context' })).revision, 4);
+  assert.equal((await apply(4, { kind: 'set_item_tag', item_id: key(1), tag_id: key(4), assigned: true })).revision, 5);
+  assert.equal((await apply(5, { kind: 'put_item', id: key(1), type: 'action' })).revision, 6);
+  assert.equal((await apply(6, { kind: 'put_item', id: key(1), type: 'project' })).revision, 7);
+  const cycle = await apply(7, { kind: 'put_item', id: key(1), parent_id: key(2) });
+  assert.equal(cycle.error.code, 'cycle');
+  const thread = await invoke('list_item_thread', { item_id: key(1) });
+  assert.deepEqual(thread.posts.map(row => [row.text, row.author.id]), [['Parent thread', 'client-a']]);
+  const items = (await invoke('list_items', {})).items;
+  assert.equal(items.find(row => row.id === key(1)).project_order, 7);
+  assert.equal(items.find(row => row.id === key(2)).project_id, key(1));
+  const second = await invoke('get_changes', { cursor: page.next_cursor, limit: 1 });
+  assert.equal(second.has_more, false);
+  assert.deepEqual(second.changes.map(row => row.revision), [2]);
+  assert.equal((await invoke('get_changes', { cursor: second.next_cursor }, bot)).error.code, 'cursor_reset_required');
+  assert.equal((await apply(7, {
+    kind: 'put_perspective', id: key(5), name: 'Tagged', query: { where: { field: 'tag_id', op: 'eq', value: key(4) } },
+  })).revision, 8);
+  assert.deepEqual((await invoke('query_item_perspective', { id: key(5), at: '2026-01-01T00:00:00Z' }))
+    .items.map(row => row.id), [key(1)]);
+  sqlite.exec("UPDATE user_heads SET epoch='restored' WHERE user_id='owner-a'");
+  assert.equal((await invoke('get_changes', { cursor: second.next_cursor })).error.code, 'cursor_reset_required');
+});
+
+test('a lost D1 batch response is resolved by its receipt without a duplicate Item or event', async t => {
+  const { sqlite, rpc, env } = await fixture(t);
+  const original = env.DATA.batch.bind(env.DATA);
+  let lost = false;
+  env.DATA.batch = async statements => {
+    const result = await original(statements);
+    if (sqlite.prepare('SELECT COUNT(*) AS total FROM operation_receipts').get().total && !lost) {
+      lost = true;
+      throw new Error('Synthetic lost batch response');
+    }
+    return result;
+  };
+  const args = { schemaVersion: 2, operation_id: operation, expected_revision: 0, change: { kind: 'put_item', id: item, title: 'Item' } };
+  const result = (await (await rpc('apply_item_change', args)).json()).result.structuredContent;
+  assert.equal(lost, true);
+  assert.equal(result.revision, 1);
+  assert.equal((await (await rpc('get_item_operation', { operation_id: operation })).json()).result.structuredContent.status, 'committed');
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS total FROM item_outbox').get().total, 1);
+});
+
+test('the outbox retries enqueue, and Queue redelivery uses a stable signed event and respects revocation', async t => {
+  const sent = [];
+  const { sqlite, request, mcp, worker, env } = await fixture(t, {
+    sendWebhook: async (url, request) => {
+      sent.push({ url: url.href, ...request });
+      return new Response(null, { status: sent.length === 1 ? 503 : 204 });
+    },
+  });
+  sqlite.exec("INSERT INTO item_subscriptions VALUES ('owner-a','subscription',1,1,0,'receiver')");
+  env.WEBHOOK_DESTINATIONS = JSON.stringify({
+    receiver: { url: 'https://receiver.example.test/notification', secret: 'whsec_' + Buffer.alloc(32, 7).toString('base64') },
+  });
+  let failedEnqueue = false;
+  const queue = [];
+  env.ITEM_QUEUE = { async send(message) {
+    if (!failedEnqueue) {
+      failedEnqueue = true;
+      throw new Error('Synthetic Queue failure');
+    }
+    queue.push(message);
+  } };
+  const waits = [];
+  const context = { waitUntil: value => waits.push(value) };
+  const invoke = async (name, args) => {
+    const response = await request('/mcp', {
+      headers: { authorization: 'Bearer ' + mcp }, context,
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+    });
+    await Promise.all(waits.splice(0));
+    return (await response.json()).result.structuredContent;
+  };
+  await invoke('apply_item_change', { schemaVersion: 2, expected_revision: 0, operation_id: operation,
+    change: { kind: 'put_item', id: item, title: 'Synthetic', notes: 'Not sent in an event' } });
+  assert.equal(queue.length, 0);
+  assert.equal(sqlite.prepare('SELECT enqueued_at FROM item_outbox').get().enqueued_at, null);
+  await invoke('list_items', {});
+  assert.equal(queue.length, 1);
+  const outcomes = [];
+  const consume = body => worker.queue({ messages: [{
+    body, attempts: 1, ack: () => outcomes.push('ack'), retry: () => outcomes.push('retry'),
+  }] }, env);
+  await consume(queue[0]);
+  await consume(queue[0]);
+  await consume(queue[0]);
+  assert.deepEqual(outcomes, ['retry', 'ack', 'ack']);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].headers['webhook-id'], sent[1].headers['webhook-id']);
+  assert.match(sent[1].headers['webhook-signature'], /^v1,[A-Za-z0-9+/]+=*$/u);
+  assert.deepEqual(JSON.parse(sent[1].body), { type: 'items.changed', revision: 1 });
+  await invoke('apply_item_change', { schemaVersion: 2, expected_revision: 1,
+    operation_id: '99999999-9999-4999-8999-999999999999', change: { kind: 'put_item', id: item, title: 'Second' } });
+  sqlite.exec("UPDATE item_subscriptions SET enabled=0, generation=2 WHERE id='subscription'");
+  await consume(queue[1]);
+  assert.equal(sent.length, 2);
+});
+
+test('a read-only Bot reloads a saved cursor, applies feed changes, and resnapshots after restoration', async t => {
+  const { sqlite, mcp, rpc, worker, env } = await fixture(t);
+  sqlite.exec("UPDATE admissions SET actor_kind='bot', can_write=0 WHERE subject='alice-mcp'");
+  sqlite.exec(`INSERT INTO admissions VALUES
+    ('https://team.example.test','alice-writer','mcp','owner-a','client-a','client',1,1,1)`);
+  const { privateKey, publicKey } = await generateKeyPair('RS256');
+  const keys = createLocalJWKSet({ keys: [await exportJWK(publicKey)] });
+  const writer = createItemWorker({ keys });
+  const token = (subject) => new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer).setSubject(subject)
+    .setAudience('mcp').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+  const writerToken = await token('alice-writer');
+  const send = async (url, options) => worker.fetch(new Request(url, options), env);
+  const write = createMcpItemReader(origin + '/mcp', writerToken, (url, options) => writer.fetch(new Request(url, options), env));
+  const read = createMcpItemReader(origin + '/mcp', mcp, send);
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const endpoint = origin + '/mcp';
+  assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 0);
+  await write('apply_item_change', { schemaVersion: 2, operation_id: operation, expected_revision: 0,
+    change: { kind: 'put_item', id: item, title: 'Observed' } });
+  assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 1);
+  assert.equal(JSON.parse(db.prepare('SELECT body FROM observed_items').get().body).title, 'Observed');
+  const before = createItemBotStore(db).checkpoint();
+  sqlite.exec("UPDATE user_heads SET epoch='restored' WHERE user_id='owner-a'");
+  assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 1);
+  assert.notEqual(createItemBotStore(db).checkpoint().cursor, before.cursor);
+  assert.equal((await (await rpc('apply_item_change', {})).json()).result.structuredContent.error.code, 'insufficient_scope');
+});

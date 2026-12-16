@@ -1,0 +1,41 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "action-tools",
+  "main": "../../dist/worker/index.mjs",
+  "compatibility_date": "2026-12-03",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../../dist/worker/assets",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "vars": {
+    "APP_ORIGIN": "https://items.example.com",
+    "MCP_ORIGIN": "https://items-mcp.example.com",
+    "MCP_AUTHORIZATION_SERVER": "https://access.example.com",
+    "ACCESS_ISSUER": "https://access.example.com",
+    "WEB_AUDIENCE": "REPLACE_WEB_AUDIENCE",
+    "MCP_AUDIENCE": "REPLACE_MCP_AUDIENCE",
+    "WRITE_MODE": "blocked"
+  },
+  "routes": [
+    { "pattern": "items.example.com", "custom_domain": true },
+    { "pattern": "items-mcp.example.com", "custom_domain": true }
+  ],
+  "queues": {
+    "producers": [{ "binding": "ITEM_QUEUE", "queue": "item-changes" }],
+    "consumers": [{
+      "queue": "item-changes",
+      "dead_letter_queue": "item-changes-dead",
+      "max_batch_size": 5,
+      "max_retries": 5
+    }]
+  },
+  "d1_databases": [{
+    "binding": "DATA",
+    "database_name": "action-tools",
+    "database_id": "00000000-0000-0000-0000-000000000000",
+    "migrations_dir": "../../db/d1/migrations"
+  }]
+}
