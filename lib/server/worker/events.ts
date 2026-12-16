@@ -4,15 +4,16 @@ import { accessFingerprint } from './access';
 
 export type ItemEventEnv = Readonly<{
   DATA: D1Database;
+  OWNER_ID: string;
   ITEM_QUEUE?: Queue<ItemEvent>;
   ITEM_DLQ_NAME?: string;
   WEBHOOK_DESTINATIONS?: string;
 }>;
 
-export async function enqueueItemEvents(env: ItemEventEnv, user: string, now: () => string) {
+export async function enqueueItemEvents(env: ItemEventEnv, now: () => string) {
   if (!env.ITEM_QUEUE) return;
   const store = bindItemEvents(env.DATA);
-  for (const event of await store.pending(user)) {
+  for (const event of await store.pending()) {
     await env.ITEM_QUEUE.send(event, { contentType: 'json' });
     await store.markEnqueued(event, now());
   }
@@ -77,7 +78,7 @@ export async function consumeItemEvents(
 ) {
   const deadLetter = env.ITEM_DLQ_NAME !== undefined && batch.queue === env.ITEM_DLQ_NAME;
   for (const message of batch.messages) {
-    if (!validEvent(message.body)) {
+    if (!validEvent(message.body) || message.body.user_id !== env.OWNER_ID) {
       if (deadLetter) message.retry();
       else message.ack();
       continue;

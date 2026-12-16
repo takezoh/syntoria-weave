@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { fail } from '../../domain/values';
 
-export type WorkerIdentity = Readonly<{ issuer: string; subject: string; expires: number; assertion: string }>;
+export type WorkerIdentity = Readonly<{ issuer: string; subject: string; kind: 'user' | 'bot'; email: string | undefined; expires: number; assertion: string }>;
 
 function httpsOrigin(value: string) {
   const url = new URL(value);
@@ -52,7 +52,8 @@ export function createWorkerAccess(issuer: string, web: string, mcp: string, loc
       if (!identity || !Number.isSafeInteger(payload.exp) || audiences?.length !== 1
           || (channel === 'mcp' && !bearer && !identity.service))
         return fail('unauthenticated', 'Invalid Access claims.', 401);
-      return { issuer, subject: identity.subject, expires: payload.exp!, assertion };
+      return { issuer, subject: identity.subject, kind: identity.service ? 'bot' : 'user',
+        email: typeof payload.email === 'string' ? payload.email : undefined, expires: payload.exp!, assertion };
     } catch (error) {
       if (error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid || error instanceof errors.JWKInvalid)
         return fail('unavailable', 'Access verification is unavailable.', 503);
@@ -60,6 +61,11 @@ export function createWorkerAccess(issuer: string, web: string, mcp: string, loc
       throw error;
     }
   };
+}
+
+export function matchesOwnerPolicy(identity: Pick<WorkerIdentity, 'kind' | 'email'>, channel: 'web' | 'mcp', ownerEmail: string) {
+  if (identity.kind === 'bot') return channel === 'mcp';
+  return Boolean(ownerEmail) && identity.email?.toLowerCase() === ownerEmail.toLowerCase();
 }
 
 export async function accessFingerprint(...parts: string[]) {

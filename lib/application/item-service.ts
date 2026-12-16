@@ -4,15 +4,14 @@ import { ActionError, canonical, exact, fail, id, instant, object } from '../dom
 import { evaluateItemPerspective, planItemChange, planItemUndo } from '../domain/item';
 import { assertItemCollectionBudget, MAX_ITEM_CHANGES, MAX_ITEM_RECEIPT_BYTES, serializedItemBytes } from '../domain/item-budget';
 import type { ItemReceipt } from '../data/types';
-import type { ItemAdmission, UserItemStore } from './item-ports';
+import type { ItemAccess, ItemStore } from './item-ports';
 
 type Dependencies = Readonly<{
-  store: UserItemStore;
-  admission: ItemAdmission;
+  store: ItemStore;
+  access: ItemAccess;
   changeScope(epoch: string): Promise<string>;
-  accountScope(): Promise<string>;
+  storeScope(): Promise<string>;
   now(): string;
-  writeEnabled: boolean;
 }>;
 
 export const itemWriteTools = ['apply_item_change', 'undo_item_change'] as const;
@@ -32,10 +31,9 @@ function conflict(): never {
   return fail('revision_conflict', 'State changed. Read the latest revision before making a new write.', 409);
 }
 
-export function createItemService({ store, admission, now, writeEnabled, changeScope, accountScope }: Dependencies) {
+export function createItemService({ store, access, now, changeScope, storeScope }: Dependencies) {
   async function write(name: string, args: Record<string, unknown>) {
-    if (!admission.canWrite) fail('insufficient_scope', 'Write permission is required.', 403);
-    if (!writeEnabled) fail('write_blocked', 'Writes are disabled.', 503);
+    if (!access.canWrite) fail('insufficient_scope', 'Write permission is required.', 403);
     const undo = name === 'undo_item_change';
     exact(args, ['schemaVersion', 'operation_id', 'expected_revision', undo ? 'undo_of' : 'change']);
     if (args.schemaVersion !== 2) fail('invalid_input', 'schemaVersion must be 2.');
@@ -62,7 +60,7 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
     if (head.write_fenced) fail('cutover_blocked', 'This database has not passed cutover reconciliation.', 503);
     if (head.revision !== revision) return conflict();
     const timestamp = now();
-    const context = { revision: revision + 1, now: timestamp, actor: admission.actor };
+    const context = { revision: revision + 1, now: timestamp, actor: access.actor };
     const changes = undo ? planUndo() : planItemChange(snapshot, body, context);
     assertItemCollectionBudget(snapshot, changes);
     for (const change of changes) {
@@ -72,7 +70,7 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
         fail('legacy_collaboration_conflict', 'A linked legacy collaboration requires resolution before this change.', 409);
     }
     const receipt = {
-      operation_id: operation, revision: context.revision, actor: admission.actor, committed_at: timestamp, undo_of: legacy ? null : undoOf, ...(legacy ? { legacy_undo_of: undoOf! } : {}), changes,
+      operation_id: operation, revision: context.revision, actor: access.actor, committed_at: timestamp, undo_of: legacy ? null : undoOf, ...(legacy ? { legacy_undo_of: undoOf! } : {}), changes,
     };
     const encoder = new TextEncoder();
     const receiptBytes = serializedItemBytes(receipt);
@@ -131,8 +129,8 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
     if (args.snapshot_cursor !== undefined && args.snapshot_cursor !== cursor) return conflict();
     if (after && args.snapshot_cursor === undefined) fail('invalid_input', 'Page continuation requires snapshot_cursor.');
     return {
-      items: items.slice(0, limit), account_scope: await accountScope(), revision: head.revision, change_cursor: cursor,
-      can_write: admission.canWrite && writeEnabled && !head.write_fenced,
+      items: items.slice(0, limit), store_scope: await storeScope(), revision: head.revision, change_cursor: cursor,
+      can_write: access.canWrite && !head.write_fenced,
       next_id: items.length > limit ? items[limit - 1].id : null,
     };
   }
@@ -175,9 +173,9 @@ export function createItemService({ store, admission, now, writeEnabled, changeS
 
   return async (name: string, raw: unknown) => {
     const input = object(raw ?? {});
-    const { account_scope: expectedAccount, ...args } = input;
-    if (Object.hasOwn(input, 'account_scope') && expectedAccount !== await accountScope())
-      fail('account_changed', 'The Item view belongs to a different account.', 409);
+    const { store_scope: expectedStore, ...args } = input;
+    if (Object.hasOwn(input, 'store_scope') && expectedStore !== await storeScope())
+      fail('store_changed', 'The Item view belongs to a different store.', 409);
     switch (name) {
       case 'list_items': return list(args);
       case 'get_changes': return changes(args);

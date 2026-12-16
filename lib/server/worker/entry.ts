@@ -1,5 +1,5 @@
 import type { JWTVerifyGetKey } from 'jose';
-import { bindItemStore, readItemAdmission } from '../../adapters/d1/item-store';
+import { bindItemStore, readItemCredential } from '../../adapters/d1/item-store';
 import { createItemService, itemWriteTools } from '../../application/item-service';
 import { ActionError, exact, fail, object } from '../../domain/values';
 import { encodeChangeCursor } from '../../data/model/cursor-token';
@@ -7,7 +7,7 @@ import { requireApprovedOrigin, readGuardedJson } from '../../http/request-guard
 import { dispatchItemMcp } from '../../mcp/item-dispatcher';
 import { itemSse } from './item-sse';
 import { consumeItemEvents, enqueueItemEvents, type ItemEventEnv } from './events';
-import { accessFingerprint, createWorkerAccess, httpsAuthority, requireCsrf } from './access';
+import { accessFingerprint, createWorkerAccess, httpsAuthority, matchesOwnerPolicy, requireCsrf } from './access';
 
 export interface ItemWorkerEnv extends ItemEventEnv {
   ASSETS: Fetcher;
@@ -17,7 +17,7 @@ export interface ItemWorkerEnv extends ItemEventEnv {
   ACCESS_ISSUER: string;
   WEB_AUDIENCE: string;
   MCP_AUDIENCE: string;
-  WRITE_MODE?: 'enabled' | 'blocked';
+  OWNER_EMAIL: string;
 }
 type Options = { keys?: JWTVerifyGetKey; now?: () => string; sendWebhook?: typeof fetch; itemAppHtml?: string; itemStreamInterval?: number };
 const privateHeaders = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
@@ -35,7 +35,6 @@ function privateAsset(asset: Response) {
 
 export function createItemWorker({ keys, now = () => new Date().toISOString(), sendWebhook, itemAppHtml, itemStreamInterval = 2_000 }: Options = {}) {
   const verifiers = new Map<string, ReturnType<typeof createWorkerAccess>>();
-  const streams = new Map<string, number>();
   let activeStreams = 0;
 
   return {
@@ -65,22 +64,23 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
           verifiers.set(verifierKey, verify);
         }
         const identity = await verify(request, channel);
-        const admission = await readItemAdmission(env.DATA, identity.issuer, identity.subject, channel);
-        if (!admission) fail('forbidden', 'Access subject is not admitted.', 403);
-        const store = bindItemStore(env.DATA, admission, identity.expires);
-        const canWrite = admission.canWrite && env.WRITE_MODE === 'enabled';
+        const owner = env.OWNER_ID;
+        if (!owner || !matchesOwnerPolicy(identity, channel, env.OWNER_EMAIL))
+          fail('forbidden', 'An owner or authorized Bot credential is required.', 403);
+        const credential = await readItemCredential(env.DATA, owner, { issuer: identity.issuer, subject: identity.subject,
+          channel, kind: identity.kind });
+        if (!credential) fail('forbidden', 'The credential is not allowed.', 403);
+        const store = bindItemStore(env.DATA, owner, credential, identity.expires);
         const recoverEvents = () => {
-          if (context && env.ITEM_QUEUE) context.waitUntil(enqueueItemEvents(env, admission.user, now).catch(() => undefined));
+          if (context && env.ITEM_QUEUE) context.waitUntil(enqueueItemEvents(env, now).catch(() => undefined));
         };
-        const changeScope = (epoch: string) => accessFingerprint('item-feed', admission.user, epoch);
-        const invoke = createItemService({
-          store, admission, now, writeEnabled: env.WRITE_MODE === 'enabled',
-          changeScope,
-          accountScope: () => accessFingerprint('web-account', admission.user),
-        });
+        const changeScope = (epoch: string) => accessFingerprint('item-feed', owner, env.APP_ORIGIN, epoch);
+        const storeScope = () => accessFingerprint('item-store', owner, env.APP_ORIGIN);
+        const access = { actor: credential.actor, canWrite: credential.canWrite };
+        const invoke = createItemService({ store, access, now, changeScope, storeScope });
         if (mcp) {
           if (request.method !== 'POST') return json({ error: { code: 'method_not_allowed' } }, 405, { allow: 'POST' });
-          const reply = await dispatchItemMcp(await readGuardedJson(request, { allowedOrigins: [allowed] }), invoke, canWrite, {
+          const reply = await dispatchItemMcp(await readGuardedJson(request, { allowedOrigins: [allowed] }), invoke, credential.canWrite, {
             protocolVersion: request.headers.get('mcp-protocol-version')?.trim(),
             method: request.headers.get('mcp-method')?.trim(),
             name: request.headers.get('mcp-name')?.trim(),
@@ -88,16 +88,9 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
           if ('listen' in reply && reply.listen) {
             if (!request.headers.get('accept')?.split(',').some(value => value.trim().split(';')[0] === 'text/event-stream'))
               fail('invalid_input', 'Accept text/event-stream to receive Item notifications.', 406);
-            const concurrent = streams.get(admission.user) ?? 0;
-            if (activeStreams >= 64 || concurrent >= 4) fail('unavailable', 'Too many active event streams. Reconnect later.', 429);
+            if (activeStreams >= 4) fail('unavailable', 'Too many active event streams. Reconnect later.', 429);
             activeStreams++;
-            streams.set(admission.user, concurrent + 1);
-            const release = () => {
-              activeStreams--;
-              const remaining = (streams.get(admission.user) ?? 1) - 1;
-              if (remaining) streams.set(admission.user, remaining);
-              else streams.delete(admission.user);
-            };
+            const release = () => { activeStreams--; };
             const stream = itemSse(reply.listen, async () => {
               const head = await store.head();
               const scope = await changeScope(head.epoch);
@@ -112,8 +105,8 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
         if (url.pathname === '/api/session' && request.method === 'GET') {
           const head = await store.head();
           return json({
-            account_scope: await accessFingerprint('web-account', admission.user),
-            csrf_token: await accessFingerprint('web-csrf', identity.assertion), can_write: canWrite && !head.write_fenced,
+            store_scope: await storeScope(),
+            csrf_token: await accessFingerprint('web-csrf', identity.assertion), can_write: credential.canWrite && !head.write_fenced,
           });
         }
         if (url.pathname === '/api/items' && request.method === 'POST') {

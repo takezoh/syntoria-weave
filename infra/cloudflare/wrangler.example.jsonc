@@ -18,7 +18,8 @@
     "ACCESS_ISSUER": "https://access.example.com",
     "WEB_AUDIENCE": "REPLACE_WEB_AUDIENCE",
     "MCP_AUDIENCE": "REPLACE_MCP_AUDIENCE",
-    "WRITE_MODE": "blocked",
+    "OWNER_ID": "example-owner",
+    "OWNER_EMAIL": "owner@example.com",
     "ITEM_DLQ_NAME": "item-changes-dead"
   },
   "routes": [

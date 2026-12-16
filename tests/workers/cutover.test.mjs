@@ -63,6 +63,14 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   await pg.admin.query("UPDATE state.webhook_deliveries SET state='delivered' WHERE user_id=$1", [user]);
   const source = await capture();
   const stage = stageCutover(source, { epoch: 'import', at });
+  await pg.admin.query(`INSERT INTO state.mcp_subscriptions (user_id,connection_id,expires_at,resource)
+    VALUES ('unrelated-owner','old-connection','2000-01-01T00:00:00Z','action-state://current')`);
+  const mixedSource = await capture();
+  const mixedStage = stageCutover(mixedSource, { epoch: 'import', at });
+  const mixedCheck = compareCutover(mixedSource, createBackup(mixedStage.tables), at);
+  assert(mixedCheck.findings.some(row => row.code === 'operational_owner_missing' && row.user === 'unrelated-owner'));
+  assert.throws(() => releaseFences(mixedStage.tables, mixedCheck, signoff(mixedCheck), at), /cutover_blocked/);
+  assert(mixedStage.tables.legacy_records.every(row => row.user_id === user));
   assert(source.transfer.tables['state.operations'].some(row => row.operation_id === proposalOp));
   assert(source.transfer.tables['state.collaboration_history'].some(row => row.operation_id === proposalOp));
   for (const [field, different] of Object.entries({
@@ -99,12 +107,12 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   const worker = createItemWorker({ keys: createLocalJWKSet({ keys: [await exportJWK(pair.publicKey)] }), now: () => at });
   const origin = 'https://items.example.test';
   const issuer = 'https://access.example.test';
-  const admission = [issuer, 'synthetic-mcp', 'mcp', user, 'client', 'client', 1, 1, 1];
-  candidate.prepare('INSERT INTO admissions VALUES (?,?,?,?,?,?,?,?,?)').run(...admission);
-  const bearer = await new SignJWT({}).setIssuer(issuer).setAudience('mcp').setSubject('synthetic-mcp')
+  const credential = [issuer, 'synthetic-mcp', 'mcp', 'client', 'user', 1, 1, 1];
+  candidate.prepare('INSERT INTO item_credentials VALUES (?,?,?,?,?,?,?,?)').run(...credential);
+  const bearer = await new SignJWT({ email: 'owner@example.test' }).setIssuer(issuer).setAudience('mcp').setSubject('synthetic-mcp')
     .setProtectedHeader({ alg: 'RS256' }).setIssuedAt().setExpirationTime('5m').sign(pair.privateKey);
   const env = { DATA: sqliteBinding(candidate), APP_ORIGIN: origin, ACCESS_ISSUER: issuer,
-    WEB_AUDIENCE: 'web', MCP_AUDIENCE: 'mcp', WRITE_MODE: 'enabled' };
+    WEB_AUDIENCE: 'web', MCP_AUDIENCE: 'mcp', OWNER_ID: user, OWNER_EMAIL: 'owner@example.test' };
   const rpc = async (name, args) => {
     const res = await worker.fetch(new Request(origin + '/mcp', {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bearer },
@@ -114,7 +122,7 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   };
   const thread = await rpc('list_item_thread', { item_id: item });
   assert.deepEqual(thread, { posts: [], next_id: null });
-  const archived = inspectLegacyRecord(backup, { user, collaboration: stage.tables.legacy_collaboration_links[0].collaboration_id });
+  const archived = inspectLegacyRecord(backup, { collaboration: stage.tables.legacy_collaboration_links[0].collaboration_id });
   assert.deepEqual(JSON.parse(archived.record.body).proposal, proposal);
   assert.equal(archived.history.length, 1);
   assert.equal(JSON.parse(archived.history[0].body).decision, 'pending');
@@ -132,8 +140,8 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   assert.equal((await rpc('undo_item_change', { ...undoArgs, operation_id: crypto.randomUUID(), expected_revision: 4 })).error.code, 'not_undoable');
   const oldInputs = source.transfer.tables['state.operations'].find(row => row.operation_id === edit).canonical_payload;
   assert.deepEqual(await rpc('get_item_operation', { operation_id: edit }), { status: 'imported' });
-  assert.equal(inspectLegacyRecord(backup, { user, operation: edit, canonicalPayload: oldInputs }).migration_undo_disposition, 'convertible');
-  assert.throws(() => inspectLegacyRecord(backup, { user, operation: edit, canonicalPayload: 'different' }), /legacy_receipt_payload_mismatch/);
+  assert.equal(inspectLegacyRecord(backup, { operation: edit, canonicalPayload: oldInputs }).migration_undo_disposition, 'convertible');
+  assert.throws(() => inspectLegacyRecord(backup, { operation: edit, canonicalPayload: 'different' }), /legacy_receipt_payload_mismatch/);
   assert.equal((await rpc('apply_item_change', { schemaVersion: 2, operation_id: edit, expected_revision: 4,
     change: { kind: 'put_item', id: item, title: 'Duplicate old operation' } })).error.code, 'legacy_operation_id');
 
@@ -157,21 +165,21 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   const operations = readTables(candidate);
   operations.item_subscriptions.push({ user_id: user, id: 'synthetic-new-sub', generation: 1, enabled: 1, after_revision: 3, receiver_id: 'fixture' });
   const unfinishedBackup = createBackup(operations);
-  const unfinishedRestore = restoreBackup(unfinishedBackup, [], 'after-undo');
+  const unfinishedRestore = restoreBackup(unfinishedBackup, { owner_id: user, credentials: [] }, 'after-undo');
   const deliveryCheck = compareRecovery({
-    backup: unfinishedBackup, admissions: [], observed_heads: [{ user_id: user, revision: 4 }],
+    backup: unfinishedBackup, credential_ledger: { owner_id: user, credentials: [] }, observed_head: { user_id: user, revision: 4 },
   }, createBackup(unfinishedRestore));
   assert.deepEqual(deliveryCheck.findings.map(row => row.code), ['recovery_delivery_unverified']);
   assert.throws(() => releaseFences(unfinishedRestore, deliveryCheck, { ...signoff(deliveryCheck), decisions: [] }, at), /cutover_blocked/);
 
   const recoverySource = createBackup(approved);
-  const restored = restoreBackup(recoverySource, [], 'restored');
+  const restored = restoreBackup(recoverySource, { owner_id: user, credentials: [] }, 'restored');
   assert.equal(restored.migration_fences.find(row => row.epoch === 'restored').released_at, null);
-  const recovery = { backup: recoverySource, admissions: [], observed_heads: [{ user_id: user, revision: 3 }] };
+  const recovery = { backup: recoverySource, credential_ledger: { owner_id: user, credentials: [] }, observed_head: { user_id: user, revision: 3 } };
   const recoveryCheck = compareRecovery(recovery, createBackup(restored));
   assert.deepEqual(recoveryCheck.findings, []);
   assert.equal(releaseFences(restored, recoveryCheck, signoff(recoveryCheck), at).migration_fences.at(-1).released_at, at);
-  const tooNew = compareRecovery({ ...recovery, observed_heads: [{ user_id: user, revision: 4 }] }, createBackup(restored));
+  const tooNew = compareRecovery({ ...recovery, observed_head: { user_id: user, revision: 4 } }, createBackup(restored));
   assert.deepEqual(tooNew.findings.map(row => row.code), ['recovery_watermark_mismatch']);
   assert.throws(() => releaseFences(restored, tooNew, signoff(tooNew), at), /cutover_blocked/);
 });

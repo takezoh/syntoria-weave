@@ -18,7 +18,7 @@ const ready = host.request('ui/initialize', {
 }).then(() => host.notify('ui/notifications/initialized', {}));
 
 const invoke = createToolClient(host, ready);
-let accountScope;
+let storeScope;
 const definiteRejection = new Map([
   ['invalid_input', 400], ['not_found', 404], ['revision_conflict', 409], ['undo_conflict', 409],
   ['not_undoable', 409], ['operation_id_reused', 409], ['legacy_operation_id', 409], ['change_too_large', 413],
@@ -26,7 +26,7 @@ const definiteRejection = new Map([
 
 const call = async (name, args) => {
   try {
-    return await invoke(name, accountScope === undefined ? args : { ...args, account_scope: accountScope });
+    return await invoke(name, storeScope === undefined ? args : { ...args, store_scope: storeScope });
   } catch (error) {
     const status = definiteRejection.get(error.code);
     if (status) {
@@ -55,7 +55,7 @@ function operationStorage() {
 window.addEventListener('pagehide', event => { if (!event.persisted) host.dispose(); });
 async function readSession() {
   const state = await call('list_items', { limit: 1 });
-  accountScope ??= state.account_scope;
+  storeScope ??= state.store_scope;
   return state;
 }
 mountItemView({ readSession, call, storage: operationStorage() });

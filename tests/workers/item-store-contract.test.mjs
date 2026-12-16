@@ -10,7 +10,7 @@ import { sqliteBinding } from '../helpers/item-sqlite.mjs';
 
 const now = '2026-01-01T00:00:00.000Z';
 const actor = { id: 'editor', kind: 'user' };
-const admission = { user: 'owner', issuer: 'https://access.example.test', subject: 'test-user', actor, channel: 'web', version: 1, canWrite: true };
+const credential = { issuer: 'https://access.example.test', subject: 'test-user', actor, channel: 'web', version: 1, canWrite: true };
 const key = number => number.toString().padStart(8, '0') + '-0000-4000-8000-000000000000';
 
 function d1Fixture(t) {
@@ -19,14 +19,15 @@ function d1Fixture(t) {
   const dir = new URL('../../db/d1/migrations/', import.meta.url);
   for (const name of readdirSync(dir).filter(name => name.endsWith('.sql')).sort())
     sqlite.exec(readFileSync(new URL(name, dir), 'utf8'));
-  sqlite.exec("INSERT INTO user_heads VALUES ('owner', 0, 'test-epoch')");
-  sqlite.prepare('INSERT INTO admissions VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1)')
-    .run(admission.issuer, admission.subject, admission.channel, admission.user, actor.id, actor.kind);
+  sqlite.exec("INSERT INTO item_head VALUES ('owner', 0, 'test-epoch')");
+  sqlite.prepare('INSERT INTO item_credentials VALUES (?, ?, ?, ?, ?, 1, 1, 1)')
+    .run(credential.issuer, credential.subject, credential.channel, actor.id, actor.kind);
   const db = sqliteBinding(sqlite);
-  const store = bindItemStore(db, admission, Number.MAX_SAFE_INTEGER);
+  const store = bindItemStore(db, 'owner', credential, Number.MAX_SAFE_INTEGER);
   const commit = store.commit;
   let lost = false;
   return {
+    sqlite,
     store: { ...store, async commit(input) {
       try { await commit(input); }
       finally { sqlite.exec('DROP TRIGGER IF EXISTS synthetic_rollback'); }
@@ -47,8 +48,8 @@ function d1Fixture(t) {
 function fixture(t, create) {
   const result = create(t);
   const invoke = createItemService({
-    store: result.store, admission, now: () => now, writeEnabled: true,
-    changeScope: async epoch => createHash('sha256').update(epoch).digest('base64url'), accountScope: async () => 'owner',
+    store: result.store, access: credential, now: () => now,
+    changeScope: async epoch => createHash('sha256').update(epoch).digest('base64url'), storeScope: async () => 'owner',
   });
   const apply = (op, revision, change) => ({
     schemaVersion: 2, operation_id: key(op), expected_revision: revision, change,
@@ -113,3 +114,17 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
     assert.deepEqual(events(), [1]);
   });
 }
+
+test('D1 rejects an in-flight write when its credential is revoked just before the atomic batch', async t => {
+  const { sqlite, store, invoke, write, events } = fixture(t, d1Fixture);
+  const commit = store.commit;
+  store.commit = input => {
+    sqlite.prepare("UPDATE item_credentials SET enabled=0, version=2 WHERE subject=?").run(credential.subject);
+    return commit(input);
+  };
+  await assert.rejects(write(10, 0, { kind: 'put_item', id: key(1), title: 'Revoked' }), { code: 'forbidden' });
+  await assert.rejects(invoke('list_items', {}), { code: 'forbidden' });
+  assert.equal(sqlite.prepare('SELECT revision FROM item_head').get().revision, 0);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS total FROM operation_receipts').get().total, 0);
+  assert.deepEqual(events(), []);
+});

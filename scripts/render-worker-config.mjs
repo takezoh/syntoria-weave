@@ -4,7 +4,7 @@ const inputPath = process.argv[2];
 const output = new URL('../.local/cloudflare/wrangler.jsonc', import.meta.url);
 const template = new URL('../infra/cloudflare/wrangler.example.jsonc', import.meta.url);
 const fields = ['name', 'appOrigin', 'mcpOrigin', 'accessIssuer', 'authorizationServer', 'webAudience', 'mcpAudience',
-  'databaseName', 'databaseId', 'queue', 'deadLetterQueue'];
+  'ownerId', 'ownerEmail', 'databaseName', 'databaseId', 'queue', 'deadLetterQueue'];
 
 function host(value, allowPath = false) {
   const url = new URL(value);
@@ -29,6 +29,7 @@ try {
   host(config.authorizationServer, true);
   if (web === mcp || config.appOrigin !== 'https://' + web || config.mcpOrigin !== 'https://' + mcp
       || config.webAudience === config.mcpAudience || !/^[\w-]+$/u.test(config.webAudience) || !/^[\w-]+$/u.test(config.mcpAudience)
+      || !config.ownerId || config.ownerId.length > 512 || !/^[^@\s]+@[^@\s]+$/u.test(config.ownerEmail)
       || ![config.name, config.databaseName, config.queue, config.deadLetterQueue].every(name)
       || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(config.databaseId)
       || config.queue === config.deadLetterQueue) throw new Error('Invalid Worker names, identity or binding configuration.');
@@ -36,7 +37,7 @@ try {
   settings.name = config.name;
   settings.vars = {
     APP_ORIGIN: config.appOrigin, MCP_ORIGIN: config.mcpOrigin, MCP_AUTHORIZATION_SERVER: config.authorizationServer,
-    ACCESS_ISSUER: config.accessIssuer, WEB_AUDIENCE: config.webAudience, MCP_AUDIENCE: config.mcpAudience, WRITE_MODE: 'blocked', ITEM_DLQ_NAME: config.deadLetterQueue,
+    ACCESS_ISSUER: config.accessIssuer, WEB_AUDIENCE: config.webAudience, MCP_AUDIENCE: config.mcpAudience, OWNER_ID: config.ownerId, OWNER_EMAIL: config.ownerEmail, ITEM_DLQ_NAME: config.deadLetterQueue,
   };
   settings.routes = [web, mcp].map(pattern => ({ pattern, custom_domain: true }));
   settings.d1_databases[0].database_name = config.databaseName;

@@ -6,8 +6,11 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { requestRedrive } from '../../scripts/cloudflare-redrive.mjs';
 import { createItemBotStore, createMcpItemReader, syncItemBot } from '../../scripts/item-bot.mjs';
 import { sqliteBinding } from '../helpers/item-sqlite.mjs';
+import { matchesOwnerPolicy } from '../../lib/server/worker/access.ts';
 import { createItemWorker } from '../../lib/server/worker/entry.ts';
 
+const ownerEmail = 'alice@example.test';
+const botClient = 'fedcba9876543210fedcba9876543210.access';
 const origin = 'https://items.example.test';
 const issuer = 'https://team.example.test';
 const item = '11111111-1111-4111-8111-111111111111';
@@ -20,11 +23,11 @@ async function fixture(t, options = {}) {
   for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql'])
     sqlite.exec(readFileSync(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   sqlite.exec(`
-    INSERT INTO user_heads VALUES ('owner-a', 0, 'epoch-a'), ('owner-b', 0, 'epoch-b');
-    INSERT INTO admissions VALUES
-      ('https://team.example.test', 'alice', 'web', 'owner-a', 'person-a', 'user', 1, 1, 1),
-      ('https://team.example.test', 'alice-mcp', 'mcp', 'owner-a', 'client-a', 'client', 1, 1, 1),
-      ('https://team.example.test', 'bob', 'mcp', 'owner-b', 'bot-b', 'bot', 1, 1, 0);
+    INSERT INTO item_head VALUES ('owner-a', 0, 'epoch-a');
+    INSERT INTO item_credentials VALUES
+      ('https://team.example.test', 'alice', 'web', 'person-a', 'user', 1, 1, 1),
+      ('https://team.example.test', 'alice-mcp', 'mcp', 'client-a', 'user', 1, 1, 1),
+      ('https://team.example.test', 'access-service:${botClient}', 'mcp', 'bot-b', 'bot', 1, 1, 0);
   `);
   const pair = await generateKeyPair('RS256');
   const keys = createLocalJWKSet({ keys: [await exportJWK(pair.publicKey)] });
@@ -36,14 +39,15 @@ async function fixture(t, options = {}) {
     ACCESS_ISSUER: issuer,
     WEB_AUDIENCE: 'web',
     MCP_AUDIENCE: 'mcp',
-    WRITE_MODE: 'enabled',
+    OWNER_ID: 'owner-a',
+    OWNER_EMAIL: ownerEmail,
   };
-  const token = async (subject, audience, expires = '5m') => new SignJWT({})
+  const token = async (subject, audience, expires = '5m', claims = { email: ownerEmail }) => new SignJWT(claims)
     .setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer).setSubject(subject)
     .setAudience(audience).setIssuedAt().setExpirationTime(expires).sign(pair.privateKey);
   const browser = await token('alice', 'web');
   const mcp = await token('alice-mcp', 'mcp');
-  const bot = await token('bob', 'mcp');
+  const bot = await token('', 'mcp', '5m', { type: 'app', common_name: botClient });
   const request = (path, { headers = {}, body, host = origin, context } = {}) =>
     worker.fetch(new Request(host + path, {
       headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
@@ -55,6 +59,14 @@ async function fixture(t, options = {}) {
   });
   return { sqlite, token, request, rpc, browser, mcp, bot, worker, env };
 }
+
+test('owner policy distinguishes the signed human from a service credential', () => {
+  assert.equal(matchesOwnerPolicy({ kind: 'user', email: ownerEmail.toUpperCase() }, 'web', ownerEmail), true);
+  assert.equal(matchesOwnerPolicy({ kind: 'user', email: 'other@example.test' }, 'mcp', ownerEmail), false);
+  assert.equal(matchesOwnerPolicy({ kind: 'user', email: undefined }, 'mcp', ownerEmail), false);
+  assert.equal(matchesOwnerPolicy({ kind: 'bot', email: ownerEmail }, 'web', ownerEmail), false);
+  assert.equal(matchesOwnerPolicy({ kind: 'bot', email: undefined }, 'mcp', ownerEmail), true);
+});
 
 test('the Worker binds Access subjects to a channel and blocks browser writes without same-origin CSRF', async t => {
   const { token, request, browser, mcp } = await fixture(t);
@@ -76,7 +88,7 @@ test('the Worker binds Access subjects to a channel and blocks browser writes wi
   assert.equal((await request('/api/items', { headers: { ...headers, origin, 'x-csrf-token': csrf_token }, body })).status, 200);
 });
 
-test('the Worker shares Item writes across web and MCP with replay, stale rejection and user isolation', async t => {
+test('the Worker shares Item writes across web and MCP with replay, stale rejection and one authorized Bot', async t => {
   const { sqlite, rpc, bot } = await fixture(t);
   const args = { schemaVersion: 2, operation_id: operation, expected_revision: 0, change: { kind: 'put_item', id: item, type: 'project', title: 'Synthetic project' } };
   const result = async (...input) => (await (await rpc(...input)).json()).result.structuredContent;
@@ -86,10 +98,11 @@ test('the Worker shares Item writes across web and MCP with replay, stale reject
   const different = { ...args, change: { ...args.change, title: 'Other' } };
   assert.equal((await result('apply_item_change', different)).error.code, 'operation_id_reused');
   assert.equal((await result('apply_item_change', { ...different, operation_id: '33333333-3333-4333-8333-333333333333' })).error.code, 'revision_conflict');
-  assert.deepEqual((await result('list_items', {}, bot)).items, []);
+  assert.deepEqual((await result('list_items', {}, bot)).items.map(row => row.id), [item]);
   assert.equal((await result('apply_item_change', args, bot)).error.code, 'insufficient_scope');
-  sqlite.exec("UPDATE admissions SET enabled=0, version=2 WHERE subject='alice-mcp'");
+  sqlite.exec("UPDATE item_credentials SET enabled=0, version=2 WHERE subject='alice-mcp'");
   assert.equal((await rpc('list_items', {})).status, 403);
+  assert.equal((await rpc('list_items', {}, bot)).status, 200);
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM operation_receipts').get().count, 1);
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM item_outbox').get().count, 1);
 });
@@ -114,7 +127,7 @@ test('Undo rejects both a dependent post and a dependent reply before any storag
   assert.equal((await apply(replyOp, 2, { kind: 'post_thread', id: reply, item_id: item, reply_to: post, text: 'Reply' })).revision, 3);
   assert.equal((await undo(operation)).error.code, 'undo_conflict');
   assert.equal((await undo(postOp)).error.code, 'undo_conflict');
-  assert.equal(sqlite.prepare("SELECT revision FROM user_heads WHERE user_id='owner-a'").get().revision, 3);
+  assert.equal(sqlite.prepare("SELECT revision FROM item_head WHERE user_id='owner-a'").get().revision, 3);
   assert.equal((await result('list_item_thread', { item_id: item })).posts.length, 2);
 });
 
@@ -148,13 +161,13 @@ test('type changes preserve tags, placement and Threads, and the change feed fix
   const second = await invoke('get_changes', { cursor: page.next_cursor, limit: 1 });
   assert.equal(second.has_more, false);
   assert.deepEqual(second.changes.map(row => row.revision), [2]);
-  assert.equal((await invoke('get_changes', { cursor: second.next_cursor }, bot)).error.code, 'cursor_reset_required');
+  assert.deepEqual((await invoke('get_changes', { cursor: second.next_cursor }, bot)).changes.map(row => row.revision), [3, 4, 5, 6, 7]);
   assert.equal((await apply(7, {
     kind: 'put_perspective', id: key(5), name: 'Tagged', query: { where: { field: 'tag_id', op: 'eq', value: key(4) } },
   })).revision, 8);
   assert.deepEqual((await invoke('query_item_perspective', { id: key(5), at: '2026-01-01T00:00:00Z' }))
     .items.map(row => row.id), [key(1)]);
-  sqlite.exec("UPDATE user_heads SET epoch='restored' WHERE user_id='owner-a'");
+  sqlite.exec("UPDATE item_head SET epoch='restored' WHERE user_id='owner-a'");
   assert.equal((await invoke('get_changes', { cursor: second.next_cursor })).error.code, 'cursor_reset_required');
 });
 
@@ -235,19 +248,10 @@ test('the outbox retries enqueue, and Queue redelivery uses a stable signed even
 });
 
 test('a read-only Bot reloads a saved cursor, applies feed changes, and resnapshots after restoration', async t => {
-  const { sqlite, mcp, rpc, worker, env } = await fixture(t);
-  sqlite.exec("UPDATE admissions SET actor_kind='bot', can_write=0 WHERE subject='alice-mcp'");
-  sqlite.exec(`INSERT INTO admissions VALUES
-    ('https://team.example.test','alice-writer','mcp','owner-a','client-a','client',1,1,1)`);
-  const { privateKey, publicKey } = await generateKeyPair('RS256');
-  const keys = createLocalJWKSet({ keys: [await exportJWK(publicKey)] });
-  const writer = createItemWorker({ keys });
-  const token = (subject) => new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer).setSubject(subject)
-    .setAudience('mcp').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-  const writerToken = await token('alice-writer');
+  const { sqlite, mcp, bot, rpc, worker, env } = await fixture(t);
   const send = async (url, options) => worker.fetch(new Request(url, options), env);
-  const write = createMcpItemReader(origin + '/mcp', writerToken, (url, options) => writer.fetch(new Request(url, options), env));
-  const read = createMcpItemReader(origin + '/mcp', mcp, send);
+  const write = createMcpItemReader(origin + '/mcp', mcp, send);
+  const read = createMcpItemReader(origin + '/mcp', bot, send);
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   const endpoint = origin + '/mcp';
@@ -268,10 +272,10 @@ test('a read-only Bot reloads a saved cursor, applies feed changes, and resnapsh
   assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 3);
   assert.deepEqual(observed().map(row => [row.id, JSON.parse(row.body).type]), [[item, 'action']]);
   const before = createItemBotStore(db).checkpoint();
-  sqlite.exec("UPDATE user_heads SET epoch='restored' WHERE user_id='owner-a'");
+  sqlite.exec("UPDATE item_head SET epoch='restored' WHERE user_id='owner-a'");
   assert.equal(await syncItemBot(createItemBotStore(db), read, endpoint), 3);
   assert.notEqual(createItemBotStore(db).checkpoint().cursor, before.cursor);
-  assert.equal((await (await rpc('apply_item_change', {})).json()).result.structuredContent.error.code, 'insufficient_scope');
+  assert.equal((await (await rpc('apply_item_change', {}, bot)).json()).result.structuredContent.error.code, 'insufficient_scope');
 });
 
 test('DLQ ingestion, operator redrive, and redelivered messages preserve one logical event', async t => {
@@ -317,7 +321,7 @@ test('DLQ ingestion, operator redrive, and redelivered messages preserve one log
   assert.deepEqual(await consume('items', original), ['retry']);
   assert.deepEqual(await consume('dead', original), ['ack']);
   assert.deepEqual(await consume('dead', original), ['ack']);
-  const subject = { user: 'owner-a', epoch: 'epoch-a', revision: 1, attempt: 0 };
+  const subject = { epoch: 'epoch-a', revision: 1, attempt: 0 };
   const first = requestRedrive(sqlite, subject, '2026-12-16T00:00:00Z');
   assert.deepEqual(requestRedrive(sqlite, subject, '2026-12-17T00:00:00Z'), first);
   loseEnqueueResponse = true;
@@ -332,20 +336,21 @@ test('DLQ ingestion, operator redrive, and redelivered messages preserve one log
   assert.equal(seen[0], seen[1]);
   assert.deepEqual(redirectModes, ['manual', 'manual']);
   assert.deepEqual(requestRedrive(sqlite, subject, '2026-12-18T00:00:00Z').requested_at, first.requested_at);
-  sqlite.exec("UPDATE user_heads SET epoch='restored' WHERE user_id='owner-a'");
+  sqlite.exec("UPDATE item_head SET epoch='restored' WHERE user_id='owner-a'");
   assert.throws(() => requestRedrive(sqlite, subject, '2026-12-19T00:00:00Z'), /redrive_ineligible/);
   assert.deepEqual(await consume('items', queue[1]), ['ack']);
   assert.equal(seen.length, 2);
 });
 
-test('Access service assertions require their own explicit admission and keep audience and JWT verification', async t => {
+test('Access service assertions require their own Bot credential and keep JWT and channel verification', async t => {
   const { sqlite, request, worker, env } = await fixture(t);
   const { privateKey, publicKey } = await generateKeyPair('RS256');
   const server = createItemWorker({ keys: createLocalJWKSet({ keys: [await exportJWK(publicKey)] }) });
   const name = '0123456789abcdef0123456789abcdef.access';
-  sqlite.exec(`INSERT INTO admissions VALUES
-    ('https://team.example.test', 'access-service:${name}', 'web', 'owner-a', 'service-web', 'user', 1, 1, 0),
-    ('https://team.example.test', 'access-service:${name}', 'mcp', 'owner-b', 'service-bot', 'bot', 1, 1, 0)`);
+  assert.throws(() => sqlite.exec(`INSERT INTO item_credentials VALUES
+    ('https://team.example.test', 'access-service:${name}', 'web', 'service-web', 'user', 1, 1, 0)`));
+  sqlite.exec(`INSERT INTO item_credentials VALUES
+    ('https://team.example.test', 'access-service:${name}', 'mcp', 'service-bot', 'bot', 1, 1, 0)`);
   const signed = (claims, sub, aud, expires = '5m') => new SignJWT(claims)
     .setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer).setSubject(sub)
     .setAudience(aud).setIssuedAt().setExpirationTime(expires).sign(privateKey);
@@ -362,10 +367,9 @@ test('Access service assertions require their own explicit admission and keep au
   const webJwt = await signed(service, '', 'web');
   const mcpJwt = await signed(service, '', 'mcp');
   const status = await web(webJwt);
-  assert.equal(status.status, 200);
+  assert.equal(status.status, 403);
   const bot = await mcp(mcpJwt);
   assert.equal(bot.status, 200);
-  assert.notEqual((await status.json()).account_scope, (await bot.json()).result.structuredContent.account_scope);
   assert.equal((await web(mcpJwt)).status, 401);
   assert.equal((await mcp(webJwt)).status, 401);
   assert.equal((await web(await signed(service, '', ['web', 'mcp']))).status, 401);
@@ -375,7 +379,14 @@ test('Access service assertions require their own explicit admission and keep au
   assert.equal((await web(await signed({ ...service, common_name: 'invalid' }, '', 'web'))).status, 401);
   assert.equal((await web(await signed({ ...service, common_name: 'f'.repeat(32) + '.access' }, '', 'web'))).status, 403);
   assert.equal((await web(await signed({}, 'access-service:' + name, 'web'))).status, 401);
-  const human = await signed({}, 'alice-mcp', 'mcp');
+  const human = await signed({ email: ownerEmail.toUpperCase() }, 'alice-mcp', 'mcp');
+  const otherHuman = await signed({ email: 'other@example.test' }, 'alice-mcp', 'mcp');
+  const unlistedSubject = await signed({ email: ownerEmail }, 'other-mcp', 'mcp');
+  const unknownBot = await signed({ ...service, common_name: 'f'.repeat(32) + '.access' }, '', 'mcp');
+  assert.equal((await mcp(unknownBot)).status, 403);
+  assert.equal((await mcp(otherHuman, 'Bearer managed-oauth-opaque')).status, 403);
+  assert.equal((await mcp(unlistedSubject, 'Bearer managed-oauth-opaque')).status, 403);
+  assert.equal((await mcp(await signed({}, 'alice-mcp', 'mcp'), 'Bearer managed-oauth-opaque')).status, 403);
   assert.equal((await mcp(human)).status, 401);
   assert.equal((await mcp(human, 'Bearer managed-oauth-opaque')).status, 200);
   assert.equal((await mcp(webJwt, 'Bearer ' + human)).status, 200);
@@ -416,24 +427,29 @@ test('Remote MCP opens the Item app and links its resource without a write', asy
   const view = await call('tools/call', { name: 'open_items', arguments: {} });
   assert.equal(view.structuredContent.revision, 0);
   const wrongScope = await call('tools/call', { name: 'apply_item_change', arguments: {
-    schemaVersion: 2, operation_id: operation, expected_revision: 0, account_scope: 'other-account',
+    schemaVersion: 2, operation_id: operation, expected_revision: 0, store_scope: 'other-store',
     change: { kind: 'put_item', id: item, title: 'Must not write' },
   } });
-  assert.equal(wrongScope.structuredContent.error.code, 'account_changed');
+  assert.equal(wrongScope.structuredContent.error.code, 'store_changed');
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM operation_receipts').get().count, 0);
 });
 
-test('modern SSE announces only authenticated Item state and stops when admission changes', async t => {
-  const { request, mcp, sqlite, rpc } = await fixture(t, { itemStreamInterval: 5 });
+test('modern SSE announces only authenticated Item state and stops only the revoked credential', async t => {
+  const { request, mcp, bot, sqlite, rpc } = await fixture(t, { itemStreamInterval: 5 });
   const method = 'subscriptions/listen';
-  const response = await request('/mcp', {
-    headers: { authorization: 'Bearer ' + mcp, accept: 'application/json, text/event-stream',
+  const listen = token => request('/mcp', {
+    headers: { authorization: 'Bearer ' + token, accept: 'application/json, text/event-stream',
       'mcp-protocol-version': '2026-07-28', 'mcp-method': method },
     body: { jsonrpc: '2.0', id: 12, method, params: {
       _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} },
       notifications: { resourceSubscriptions: ['item-state://current', 'action-state://assigned'] },
     } },
   });
+  const response = await listen(mcp);
+  const botReader = (await listen(bot)).body.getReader();
+  t.after(() => botReader.cancel());
+  assert.equal((await botReader.read()).done, false);
+  assert.equal((await botReader.read()).done, false);
   assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8');
   const reader = response.body.getReader();
   t.after(() => reader.cancel());
@@ -453,6 +469,8 @@ test('modern SSE announces only authenticated Item state and stops when admissio
   assert.equal(hint.params.uri, 'item-state://current');
   assert.equal(hint.params._meta.revision, 1);
   assert.equal(hint.params._meta['io.modelcontextprotocol/subscriptionId'], 12);
-  sqlite.exec("UPDATE admissions SET enabled=0, version=2 WHERE subject='alice-mcp'");
+  sqlite.exec("UPDATE item_credentials SET enabled=0, version=2 WHERE subject='alice-mcp'");
   assert.equal((await reader.read()).done, true);
+  assert.equal((await listen(mcp)).status, 403);
+  assert.equal((await botReader.read()).done, false);
 });

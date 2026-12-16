@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const root = new URL('../../', import.meta.url);
 
-test('the private Worker renderer keeps writes fenced and uses the configured DLQ without attaching its consumer', async t => {
+test('the private Worker renderer binds one owner and uses the configured DLQ without attaching its consumer', async t => {
   const work = await mkdtemp(join(tmpdir(), 'worker-config-'));
   t.after(() => rm(work, { recursive: true, force: true }));
   await mkdir(join(work, 'scripts'));
@@ -19,7 +19,9 @@ test('the private Worker renderer keeps writes fenced and uses the configured DL
   await run(process.execPath, args, { cwd: work });
   const path = join(work, '.local/cloudflare/wrangler.jsonc');
   const config = JSON.parse(await readFile(path, 'utf8'));
-  assert.equal(config.vars.WRITE_MODE, 'blocked');
+  assert.equal(config.vars.OWNER_ID, 'example-owner');
+  assert.equal(config.vars.OWNER_EMAIL, 'owner@example.com');
+  assert.equal(Object.hasOwn(config.vars, 'WRITE_MODE'), false);
   assert.deepEqual(config.compatibility_flags, ['global_fetch_strictly_public']);
   assert.equal(config.vars.ITEM_DLQ_NAME, config.queues.consumers[0].dead_letter_queue);
   assert.equal(config.queues.consumers.length, 1);

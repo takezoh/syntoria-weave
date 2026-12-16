@@ -2,15 +2,7 @@ import type { Item, ItemActor, ItemDelta, ItemPerspective, ItemReceipt, ItemSnap
 
 export type ItemHead = Readonly<{ revision: number; epoch: string; write_fenced: number }>;
 export type StoredItemReceipt = Readonly<{ payload: string; receipt: ItemReceipt }>;
-export type ItemAdmission = Readonly<{
-  issuer: string;
-  subject: string;
-  channel: 'web' | 'mcp';
-  user: string;
-  version: number;
-  canWrite: boolean;
-  actor: ItemActor;
-}>;
+export type ItemAccess = Readonly<{ canWrite: boolean; actor: ItemActor }>;
 export type ItemPage = Readonly<{
   head: ItemHead;
   items: readonly Item[];
@@ -32,7 +24,7 @@ export type ImportedOperation = Readonly<{
 }>;
 export type ItemCommit = Readonly<{ expected: ItemHead; stored: StoredItemReceipt }>;
 
-export interface UserItemStore {
+export interface ItemStore {
   head(): Promise<ItemHead>;
   page(after: string, limit: number, inbox: boolean): Promise<ItemPage>;
   thread(item: string, after: string, limit: number): Promise<readonly ItemThreadPost[]>;

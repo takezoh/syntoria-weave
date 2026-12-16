@@ -116,15 +116,15 @@ export function assessOperationalInventory(source) {
 
 export function stageOperationalInventory(expected, source) {
   const { findings, records } = assessOperationalInventory(source);
-  const users = new Set(expected.user_heads.map(row => row.user_id));
+  const [head] = expected.item_head;
   for (const row of records) {
-    if (!users.has(row.user_id)) findings.push({ code: 'operational_owner_missing', user: row.user_id, key: row.source_key, approval: false });
-    else expected.legacy_records.push(row);
-  }
-  const watermarks = new Map(expected.user_heads.map(row => [row.user_id, row.revision]));
-  for (const record of records) {
-    if (record.source_table === 'state.webhook_batches' && JSON.parse(record.body).revision > (watermarks.get(record.user_id) ?? Infinity))
-      findings.push({ code: 'operational_watermark_ahead', user: record.user_id, key: record.source_key, approval: false });
+    if (row.user_id !== head.user_id) {
+      findings.push({ code: 'operational_owner_missing', user: row.user_id, key: row.source_key, approval: false });
+      continue;
+    }
+    expected.legacy_records.push(row);
+    if (row.source_table === 'state.webhook_batches' && JSON.parse(row.body).revision > head.revision)
+      findings.push({ code: 'operational_watermark_ahead', user: row.user_id, key: row.source_key, approval: false });
   }
   return findings;
 }
@@ -132,7 +132,7 @@ export function stageOperationalInventory(expected, source) {
 export function assessCutover(expected, candidate, findings) {
   const diffs = [...findings];
   for (const table of Object.keys(expected)) {
-    if (table === 'admissions') continue;
+    if (table === 'item_credentials') continue;
     if (!sameRows(expected[table], candidate[table])) diffs.push({ code: 'target_table_mismatch', key: table, user: null, approval: false });
   }
   for (const record of expected.legacy_undo_candidates) {
@@ -146,26 +146,20 @@ export function assessCutover(expected, candidate, findings) {
   return diffs;
 }
 
-export function verifyRecovery(expected, candidate, observedHeads, source) {
+export function verifyRecovery(expected, candidate, observedHead, source) {
   const findings = [];
   for (const table of Object.keys(expected)) {
     if (!sameRows(expected[table], candidate[table]))
       findings.push({ code: 'recovery_table_mismatch', key: table, user: null, approval: false });
   }
-  const restored = candidate.user_heads.map(({ user_id, revision }) => ({ user_id, revision }));
-  if (!Array.isArray(observedHeads) || !sameRows(restored, observedHeads))
+  const { user_id, revision } = candidate.item_head[0];
+  if (!observedHead || canonical({ user_id, revision }) !== canonical(observedHead))
     findings.push({ code: 'recovery_watermark_mismatch', key: null, user: null, approval: false });
   const delivered = new Set(source.item_deliveries.map(row => canonical([
     row.user_id, row.epoch, row.revision, row.subscription_id, row.generation,
   ])));
-  const subscriptions = new Map();
-  for (const row of source.item_subscriptions) {
-    if (!row.enabled) continue;
-    const existing = subscriptions.get(row.user_id) ?? [];
-    existing.push(row);
-    subscriptions.set(row.user_id, existing);
-  }
-  for (const event of source.item_outbox) for (const sub of subscriptions.get(event.user_id) ?? []) {
+  const subscriptions = source.item_subscriptions.filter(row => row.enabled);
+  for (const event of source.item_outbox) for (const sub of subscriptions) {
     if (event.revision <= sub.after_revision) continue;
     const key = canonical([event.user_id, event.epoch, event.revision, sub.id, sub.generation]);
     if (!delivered.has(key))
@@ -186,13 +180,14 @@ export function releaseFences(candidate, { sourceSha256, targetSha256, findings 
   const expected = new Set(findings.filter(row => row.approval).map(row => keyOf(row.user, row.code, row.key)));
   if (findings.some(row => !row.approval) || approvals.size !== expected.size || [...expected].some(key => !approvals.has(key)))
     throw new Error('cutover_blocked');
-  const watermark = new Map(candidate.user_heads.map(row => [row.user_id, row.epoch]));
-  if (candidate.migration_fences.filter(row => row.released_at === null && watermark.get(row.user_id) === row.epoch).length !== watermark.size)
+  const head = candidate.item_head[0];
+  const matchesHead = row => row.user_id === head.user_id && row.epoch === head.epoch;
+  if (!candidate.migration_fences.some(row => row.released_at === null && matchesHead(row)))
     throw new Error('cutover_fence_missing');
   const evidence = sha256({ sourceSha256, targetSha256, findings, signoff });
   return {
     ...candidate,
-    migration_fences: candidate.migration_fences.map(row => watermark.get(row.user_id) === row.epoch
+    migration_fences: candidate.migration_fences.map(row => matchesHead(row)
       ? { ...row, released_at: at, evidence_sha256: evidence } : row),
   };
 }

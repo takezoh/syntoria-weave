@@ -22,7 +22,7 @@ test('the Web relay retains a draft across refresh and retries an unknown outcom
   let reported = item;
   const response = data => new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } });
   window.fetch = async (url, options) => {
-    if (url === '/api/session') return response({ account_scope: 'synthetic', csrf_token: 'csrf', can_write: true });
+    if (url === '/api/session') return response({ store_scope: 'synthetic', csrf_token: 'csrf', can_write: true });
     const { name, arguments: args } = JSON.parse(options.body);
     if (name === 'list_item_perspectives') return response({ perspectives: [] });
     if (name === 'list_items') return response({ items: [reported], revision, next_id: null, change_cursor: 'cursor' });

@@ -1,5 +1,5 @@
 CREATE TABLE item_subscriptions (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   id TEXT NOT NULL,
   generation INTEGER NOT NULL CHECK (generation > 0),
   enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),

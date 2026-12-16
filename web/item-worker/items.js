@@ -3,13 +3,13 @@ export function mountItemView({ readSession, call, storage }) {
   const edit = byId('edit');
   const post = byId('post');
   const feedback = byId('feedback');
-  const pendingKey = () => session ? 'item-worker.pending.v1:' + session.account_scope : null;
+  const pendingKey = () => session ? 'item-worker.pending.v1:' + session.store_scope : null;
   let session;
   let selected;
   let selectedItem;
   let selectedSource;
   let selectedRevision;
-  let accountChanged = false;
+  let storeChanged = false;
   let replyTo;
   let revision;
   let snapshotCursor;
@@ -19,13 +19,13 @@ export function mountItemView({ readSession, call, storage }) {
   let busy = false;
 
   async function currentSession() {
-    if (accountChanged) throw new Error('The signed-in account changed. Reload to continue.');
+    if (storeChanged) throw new Error('The Item store changed. Reload to continue.');
     const current = await readSession();
-    if (typeof current?.account_scope !== 'string') throw new Error('The account could not be verified.');
-    if (session && session.account_scope !== current.account_scope) {
+    if (typeof current?.store_scope !== 'string') throw new Error('The Item store could not be verified.');
+    if (session && session.store_scope !== current.store_scope) {
       session = undefined;
-      accountChanged = true;
-      throw new Error('The signed-in account changed. Reload to continue.');
+      storeChanged = true;
+      throw new Error('The Item store changed. Reload to continue.');
     }
     session = current;
     return current;
@@ -190,7 +190,7 @@ export function mountItemView({ readSession, call, storage }) {
 
   async function sendPending(pending) {
     await currentSession();
-    if (pending.account !== session.account_scope) throw new Error('The pending operation belongs to a different account.');
+    if (pending.store_scope !== session.store_scope) throw new Error('The pending operation belongs to a different Item store.');
     let receipt;
     try {
       receipt = await call(pending.name, pending.args);
@@ -207,7 +207,7 @@ export function mountItemView({ readSession, call, storage }) {
     await currentSession();
     if (readPending()) throw new Error('Resolve the pending operation first.');
     const pending = {
-      account: session.account_scope, name,
+      store_scope: session.store_scope, name,
       args: { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: expectedRevision, ...input },
     };
     storage.setItem(pendingKey(), JSON.stringify(pending));
@@ -242,7 +242,7 @@ export function mountItemView({ readSession, call, storage }) {
     const pending = readPending();
     if (!pending) return;
     await currentSession();
-    if (pending.account !== session.account_scope) throw new Error('The pending operation belongs to a different account.');
+    if (pending.store_scope !== session.store_scope) throw new Error('The pending operation belongs to a different Item store.');
     const result = await call('get_item_operation', { operation_id: pending.args.operation_id });
     if (result.status === 'committed') await acceptReceipt(result.receipt, pending);
     else feedback.textContent = 'The outcome is unknown. You can retry the exact operation.';

@@ -1,5 +1,5 @@
 CREATE TABLE migration_fences (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   epoch TEXT NOT NULL,
   released_at TEXT,
   evidence_sha256 TEXT,
@@ -8,7 +8,7 @@ CREATE TABLE migration_fences (
 );
 
 CREATE TABLE legacy_collaboration_links (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   collaboration_id TEXT NOT NULL,
   legacy_item_id TEXT,
   blocks_conversion INTEGER NOT NULL CHECK (blocks_conversion IN (0,1)),
@@ -17,7 +17,7 @@ CREATE TABLE legacy_collaboration_links (
 CREATE INDEX legacy_collaboration_by_item ON legacy_collaboration_links(user_id, legacy_item_id, collaboration_id);
 
 CREATE TABLE legacy_undo_candidates (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   operation_id TEXT NOT NULL,
   disposition TEXT NOT NULL,
   body TEXT CHECK (body IS NULL OR json_valid(body)),

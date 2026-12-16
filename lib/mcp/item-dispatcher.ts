@@ -12,7 +12,7 @@ const page = { after_id: uuid, limit: { type: 'integer', minimum: 1, maximum: 50
 const write = { schemaVersion: { const: 2 }, operation_id: uuid, expected_revision: { type: 'integer', minimum: 0 } };
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[] = [], readOnlyHint = true) => ({
   name, description, annotations: { readOnlyHint },
-  inputSchema: { type: 'object', properties: { ...properties, account_scope: { type: 'string', description: 'Bind an Item view request to the account_scope returned by list_items.' } }, required, additionalProperties: false },
+  inputSchema: { type: 'object', properties: { ...properties, store_scope: { type: 'string', description: 'Bind an Item view request to the store_scope returned by list_items.' } }, required, additionalProperties: false },
 });
 const properties = (fields: Record<string, unknown>, kind: string, required: string[]) => ({
   type: 'object', properties: { kind: { const: kind }, ...fields }, required: ['kind', ...required], additionalProperties: false,
@@ -119,7 +119,7 @@ export async function dispatchItemMcp(
       if (typeof params.name !== 'string' || !available.some(definition => definition.name === params.name))
         return rpcError(id, 200, INVALID_PARAMS, 'Unknown tool.');
       try {
-        if (params.name === 'open_items') exact(object(params.arguments ?? {}), ['account_scope']);
+        if (params.name === 'open_items') exact(object(params.arguments ?? {}), ['store_scope']);
         const data = await invoke(params.name === 'open_items' ? 'list_items' : params.name, params.arguments);
         return result({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data });
       } catch (error) {

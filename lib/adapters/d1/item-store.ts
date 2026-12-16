@@ -1,17 +1,16 @@
 import type {
-  ItemAdmission, ItemCommit, ItemHead, StoredItemReceipt, UserItemStore,
+  ItemAccess, ItemCommit, ItemHead, StoredItemReceipt, ItemStore,
 } from '../../application/item-ports';
 import { itemDeltaKey } from '../../data/model/item-history';
 import type { Item, ItemDelta, ItemPerspective, ItemReceipt, ItemTagAssignment, ItemThreadPost, Tag } from '../../data/types';
 import { MAX_ITEM_COLLECTION_BYTES, MAX_ITEM_ROWS } from '../../domain/item-budget';
 import { fail } from '../../domain/values';
 
-type AdmissionRow = {
-  user_id: string;
+type CredentialRow = {
   version: number;
   can_write: number;
   actor_id: string;
-  actor_kind: ItemAdmission['actor']['kind'];
+  actor_kind: ItemAccess['actor']['kind'];
 };
 type BodyRow = { body: string };
 type ReceiptRow = {
@@ -26,18 +25,20 @@ type ReceiptRow = {
   canonical_payload: string;
 };
 
-const admissionQuery = `SELECT user_id, version, can_write, actor_id, actor_kind FROM admissions
-  WHERE issuer=? AND subject=? AND channel=? AND enabled=1`;
+type CredentialKey = Readonly<{ issuer: string; subject: string; channel: 'web' | 'mcp'; kind: 'user' | 'bot' }>;
+type ItemCredential = ItemAccess & CredentialKey & Readonly<{ version: number }>;
 
-export async function readItemAdmission(
-  db: D1Database, issuer: string, subject: string, channel: ItemAdmission['channel'],
-): Promise<ItemAdmission | null> {
-  const row = await db.withSession('first-primary').prepare(admissionQuery).bind(issuer, subject, channel).first<AdmissionRow>();
+const credentialQuery = `SELECT version, can_write, actor_id, actor_kind FROM item_credentials
+  WHERE issuer=? AND subject=? AND channel=? AND actor_kind=? AND enabled=1
+  AND EXISTS (SELECT 1 FROM item_head WHERE user_id=?)`;
+
+export async function readItemCredential(db: D1Database, owner: string, key: CredentialKey): Promise<ItemCredential | null> {
+  const { issuer, subject, channel, kind } = key;
+  const row = await db.withSession('first-primary').prepare(credentialQuery)
+    .bind(issuer, subject, channel, kind, owner).first<CredentialRow>();
   if (!row) return null;
-  return {
-    issuer, subject, channel, user: row.user_id, version: row.version, canWrite: row.can_write === 1,
-    actor: { id: row.actor_id, kind: row.actor_kind },
-  };
+  return { ...key, version: row.version, canWrite: row.can_write === 1,
+    actor: { id: row.actor_id, kind: row.actor_kind } };
 }
 
 function decodeReceipt(row: ReceiptRow): StoredItemReceipt {
@@ -110,29 +111,30 @@ function itemStatement(db: D1DatabaseSession, user: string, change: ItemDelta): 
     .bind(user, row.definition.id, row.definition.revision, JSON.stringify(row));
 }
 
-export function bindItemStore(db: D1Database, admission: ItemAdmission, expires: number): UserItemStore {
-  const { issuer, subject, channel, user, version, canWrite, actor } = admission;
+export function bindItemStore(db: D1Database, user: string, credential: ItemCredential, expires: number): ItemStore {
+  const { issuer, subject, channel, version, canWrite, actor } = credential;
   const primary = () => db.withSession('first-primary');
   const headStatement = (session: D1DatabaseSession) =>
     session.prepare(`SELECT h.revision, h.epoch, EXISTS(
       SELECT 1 FROM migration_fences f WHERE f.user_id=h.user_id AND f.epoch=h.epoch AND f.released_at IS NULL
-    ) AS write_fenced FROM user_heads h WHERE h.user_id=?`).bind(user);
+    ) AS write_fenced FROM item_head h WHERE h.user_id=?`).bind(user);
   const perspectiveStatement = (session: D1DatabaseSession) =>
     boundedBodies(session, 'perspectives', user);
 
   async function scopedRead<T = Record<string, unknown>>(session: D1DatabaseSession, statements: D1PreparedStatement[]) {
-    const gate = session.prepare(`SELECT 1 AS admitted FROM admissions
-      WHERE issuer=? AND subject=? AND channel=? AND user_id=? AND version=? AND actor_id=?
-      AND actor_kind=? AND can_write=? AND enabled=1 AND unixepoch() < ?`)
-      .bind(issuer, subject, channel, user, version, actor.id, actor.kind, Number(canWrite), expires);
-    const [admitted, ...results] = await session.batch<T>([gate, ...statements]);
-    if (!admitted.results.length) fail('forbidden', 'Admission has changed.', 403);
+    const gate = session.prepare(`SELECT 1 AS allowed FROM item_credentials
+      WHERE issuer=? AND subject=? AND channel=? AND version=? AND actor_id=?
+      AND actor_kind=? AND can_write=? AND enabled=1 AND unixepoch() < ?
+      AND EXISTS (SELECT 1 FROM item_head WHERE user_id=?)`)
+      .bind(issuer, subject, channel, version, actor.id, actor.kind, Number(canWrite), expires, user);
+    const [allowed, ...results] = await session.batch<T>([gate, ...statements]);
+    if (!allowed.results.length) fail('forbidden', 'The credential is no longer valid.', 403);
     return results.map(result => result.results);
   }
 
   function requiredHead(rows: readonly unknown[]) {
     const head = rows[0] as ItemHead | undefined;
-    if (!head) fail('unavailable', 'User state is unavailable.', 503);
+    if (!head) fail('unavailable', 'Item state is unavailable.', 503);
     return head;
   }
 
@@ -223,10 +225,10 @@ export function bindItemStore(db: D1Database, admission: ItemAdmission, expires:
       const [head, oldest, rows] = await scopedRead(session, [
         headStatement(session),
         session.prepare(`SELECT MIN(r.revision) AS revision FROM operation_receipts r
-          JOIN user_heads h ON h.user_id=r.user_id WHERE r.user_id=? AND r.revision>h.revision-5000
+          JOIN item_head h ON h.user_id=r.user_id WHERE r.user_id=? AND r.revision>h.revision-5000
           AND (r.revision>h.revision-100 OR r.committed_at>=?)`).bind(user, cutoff),
         session.prepare(`SELECT * FROM operation_receipts WHERE user_id=? AND revision>? AND revision<=
-          COALESCE(?, (SELECT revision FROM user_heads WHERE user_id=?)) ORDER BY revision LIMIT ?`)
+          COALESCE(?, (SELECT revision FROM item_head WHERE user_id=?)) ORDER BY revision LIMIT ?`)
           .bind(user, after, through, user, limit),
       ]);
       return {
@@ -240,7 +242,7 @@ export function bindItemStore(db: D1Database, admission: ItemAdmission, expires:
       const revision = receipt.revision;
       const guard = session.prepare(`INSERT INTO operation_receipts
         (user_id,operation_id,revision,canonical_payload,actor_id,actor_kind,committed_at,undo_of,delta,legacy_undo_of)
-        VALUES (?,?,COALESCE((SELECT h.revision+1 FROM user_heads h JOIN admissions a ON a.user_id=h.user_id
+        VALUES (?,?,COALESCE((SELECT h.revision+1 FROM item_head h CROSS JOIN item_credentials a
           WHERE h.user_id=? AND h.revision=? AND h.epoch=? AND a.issuer=? AND a.subject=? AND a.channel=?
             AND a.version=? AND a.actor_id=? AND a.actor_kind=? AND a.enabled=1 AND a.can_write=1
             AND unixepoch() < ? AND NOT EXISTS(
@@ -258,7 +260,7 @@ export function bindItemStore(db: D1Database, admission: ItemAdmission, expires:
       }
       await session.batch([
         guard, ...writes,
-        session.prepare('UPDATE user_heads SET revision=? WHERE user_id=?').bind(revision, user),
+        session.prepare('UPDATE item_head SET revision=? WHERE user_id=?').bind(revision, user),
         session.prepare('INSERT INTO item_outbox (user_id,revision,epoch) VALUES (?,?,?)').bind(user, revision, expected.epoch),
       ]);
     },

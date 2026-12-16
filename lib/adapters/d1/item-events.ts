@@ -5,17 +5,17 @@ export type ItemDestination = Readonly<{ id: string; generation: number; receive
 export function bindItemEvents(db: D1Database) {
   const primary = () => db.withSession('first-primary');
   return {
-    async pending(user: string) {
+    async pending() {
       const rows = await primary().prepare(`SELECT o.user_id, o.epoch, o.revision, 0 AS attempt FROM item_outbox o
-        JOIN user_heads h ON h.user_id=o.user_id AND h.epoch=o.epoch
+        JOIN item_head h ON h.user_id=o.user_id AND h.epoch=o.epoch
         LEFT JOIN migration_fences f ON f.user_id=h.user_id AND f.epoch=h.epoch AND f.released_at IS NULL
-        WHERE o.user_id=? AND o.enqueued_at IS NULL AND f.user_id IS NULL
+        WHERE o.enqueued_at IS NULL AND f.user_id IS NULL
         UNION ALL
         SELECT d.user_id, d.epoch, d.revision, d.attempt+1 AS attempt FROM item_dead_letters d
-        JOIN user_heads h ON h.user_id=d.user_id AND h.epoch=d.epoch
+        JOIN item_head h ON h.user_id=d.user_id AND h.epoch=d.epoch
         LEFT JOIN migration_fences f ON f.user_id=h.user_id AND f.epoch=h.epoch AND f.released_at IS NULL
-        WHERE d.user_id=? AND d.requested_at IS NOT NULL AND d.enqueued_at IS NULL AND f.user_id IS NULL
-        ORDER BY 3, 4 LIMIT 8`).bind(user, user).all<ItemEvent>();
+        WHERE d.requested_at IS NOT NULL AND d.enqueued_at IS NULL AND f.user_id IS NULL
+        ORDER BY 3, 4 LIMIT 8`).all<ItemEvent>();
       return rows.results;
     },
     async markEnqueued(event: ItemEvent, now: string) {
@@ -45,12 +45,12 @@ export function bindItemEvents(db: D1Database) {
       ]);
     },
     async deliveryPaused(event: ItemEvent) {
-      return await primary().prepare(`SELECT 1 FROM migration_fences f JOIN user_heads h ON h.user_id=f.user_id AND h.epoch=f.epoch
+      return await primary().prepare(`SELECT 1 FROM migration_fences f JOIN item_head h ON h.user_id=f.user_id AND h.epoch=f.epoch
         WHERE f.user_id=? AND f.epoch=? AND f.released_at IS NULL`).bind(event.user_id, event.epoch).first() !== null;
     },
     async destinations(event: ItemEvent) {
       const rows = await primary().prepare(`SELECT s.id, s.generation, s.receiver_id FROM item_subscriptions s
-        JOIN user_heads h ON h.user_id=s.user_id AND h.epoch=?
+        JOIN item_head h ON h.user_id=s.user_id AND h.epoch=?
         JOIN item_outbox o ON o.user_id=s.user_id AND o.epoch=h.epoch AND o.revision=?
         WHERE s.user_id=? AND s.enabled=1 AND s.after_revision < o.revision
           AND NOT EXISTS (SELECT 1 FROM migration_fences f WHERE f.user_id=h.user_id AND f.epoch=h.epoch AND f.released_at IS NULL)
@@ -62,7 +62,7 @@ export function bindItemEvents(db: D1Database) {
     },
     async active(event: ItemEvent, target: ItemDestination) {
       return await primary().prepare(`SELECT 1 AS allowed FROM item_subscriptions s
-        JOIN user_heads h ON h.user_id=s.user_id AND h.epoch=?
+        JOIN item_head h ON h.user_id=s.user_id AND h.epoch=?
         WHERE s.user_id=? AND s.id=? AND s.generation=? AND s.receiver_id=? AND s.enabled=1
         AND s.after_revision < ?
         AND NOT EXISTS (SELECT 1 FROM migration_fences f WHERE f.user_id=h.user_id AND f.epoch=h.epoch AND f.released_at IS NULL)

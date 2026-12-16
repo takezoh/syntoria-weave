@@ -274,8 +274,8 @@ export type Item = Readonly<{
   | Readonly<{ type: 'action'; project_order: number | null }>
 );
 
-export type ItemActor = Readonly<{ id: string; kind: 'user' | 'client' | 'bot' }>;
-export type ItemProvenanceActor = Readonly<{ id: string | null; kind: ItemActor['kind'] }>;
+export type ItemActor = Readonly<{ id: string; kind: 'user' | 'bot' }>;
+export type ItemProvenanceActor = Readonly<{ id: string | null; kind: ItemActor['kind'] | 'client' }>;
 export type ItemThreadPost = Readonly<{
   id: string;
   item_id: string;

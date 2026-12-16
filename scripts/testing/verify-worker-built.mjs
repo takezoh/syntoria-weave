@@ -36,7 +36,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.deepEqual(config.compatibility_flags, ['global_fetch_strictly_public']);
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, false);
-  assert.equal(config.vars.WRITE_MODE, 'blocked');
+  assert.equal(config.vars.OWNER_ID, 'example-owner');
   assert.equal(config.assets.run_worker_first, true);
   assert.equal(config.d1_databases[0].binding, 'DATA');
   assert.equal(config.queues.consumers[0].queue, config.queues.producers[0].queue);
@@ -48,38 +48,46 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
     assets: { directory: out + 'assets', binding: 'ASSETS', run_worker_first: true },
     outboundService: () => new Response('Unexpected outbound request.', { status: 502 }),
     bindings: {
-      APP_ORIGIN: origin, ACCESS_ISSUER: issuer, WEB_AUDIENCE: 'web', MCP_AUDIENCE: 'mcp', WRITE_MODE: 'enabled',
+      APP_ORIGIN: origin, ACCESS_ISSUER: issuer, WEB_AUDIENCE: 'web', MCP_AUDIENCE: 'mcp', OWNER_ID: 'user-a', OWNER_EMAIL: 'owner@example.test',
     },
   };
+  const capacityFixtures = ['capacity', 'receipt-ok', 'receipt-fail', 'large-note'];
   const mf = new Miniflare(convertV4MiniflareOptions({
     workers: [{ ...common, name: 'items-a' }, { ...common, name: 'items-b' }, { ...common, name: 'items-observer' },
-      { ...common, name: 'items-restored', d1Databases: { DATA: 'synthetic-restored-d1' } },
-      { ...common, name: 'items-bound', d1Databases: { DATA: 'synthetic-bound-d1' } }],
+      { ...common, name: 'items-wrong-owner', bindings: { ...common.bindings, OWNER_ID: 'unrelated' } },
+      ...['items-restored', 'items-bound', ...capacityFixtures].map(name => ({
+        ...common, name, d1Databases: { DATA: 'synthetic-' + name + '-d1' },
+      }))],
     host: '127.0.0.1',
   }));
   t.after(() => mf.dispose());
   const database = await mf.getD1Database('DATA', 'items-a');
   const restoredDatabase = await mf.getD1Database('DATA', 'items-restored');
   const boundDatabase = await mf.getD1Database('DATA', 'items-bound');
-  const d1Statements = (db, sql) => sql.split(';').map(line => line.trim()).filter(Boolean).map(line => db.prepare(line));
+  const d1Statements = (db, sql) => sql.trim().split(/;\s*\n/u).map(line => line.trim()).filter(Boolean).map(line => db.prepare(line));
+  const capacityDatabases = await Promise.all(capacityFixtures.map(name => mf.getD1Database('DATA', name)));
   for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql']) {
     const schema = await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8');
-    for (const db of [database, restoredDatabase, boundDatabase]) await db.batch(d1Statements(db, schema));
+    for (const db of [database, restoredDatabase, boundDatabase, ...capacityDatabases]) await db.batch(d1Statements(db, schema));
   }
   await database.batch([
-    database.prepare("INSERT INTO user_heads VALUES ('user-a',0,'epoch-a'), ('user-b',0,'epoch-b')"),
-    database.prepare(`INSERT INTO admissions VALUES
-      ('https://access.example.test','mcp-a','mcp','user-a','actor-a','client',1,1,1),
-      ('https://access.example.test','web-a','web','user-a','person-a','user',1,1,1),
-      ('https://access.example.test','bot-b','mcp','user-b','actor-b','bot',1,1,0)`),
+    database.prepare("INSERT INTO item_head VALUES ('user-a',0,'epoch-a')"),
+    database.prepare(`INSERT INTO item_credentials VALUES
+      ('https://access.example.test','mcp-a','mcp','actor-a','user',1,1,1),
+      ('https://access.example.test','web-a','web','person-a','user',1,1,1),
+      ('https://access.example.test','access-service:0123456789abcdef0123456789abcdef.access','mcp','actor-b','bot',1,1,0)`),
   ]);
   const workerA = await mf.getWorker('items-a');
   const workerB = await mf.getWorker('items-b');
-  const token = (subject, aud) => new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer)
-    .setAudience(aud).setSubject(subject).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+  const token = (subject, aud, claims = { email: 'owner@example.test' }) =>
+    new SignJWT(claims).setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer)
+      .setAudience(aud).setSubject(subject).setIssuedAt().setExpirationTime('5m').sign(privateKey);
   const jwtA = await token('mcp-a', 'mcp');
-  const jwtB = await token('bot-b', 'mcp');
+  const jwtB = await token('', 'mcp', { type: 'app', common_name: '0123456789abcdef0123456789abcdef.access' });
   const jwtWeb = await token('web-a', 'web');
+  const wrongOwner = await mf.getWorker('items-wrong-owner');
+  assert.equal((await wrongOwner.fetch(origin + '/api/session', { headers: { 'cf-access-jwt-assertion': jwtWeb } })).status, 403);
+  await assert.rejects(database.prepare("INSERT OR REPLACE INTO item_head VALUES ('user-b',0,'epoch-b')").run());
   assert.equal((await workerA.fetch(origin + '/index.html')).status, 401);
   const asset = await workerA.fetch(origin + '/items.js', { headers: { 'cf-access-jwt-assertion': jwtWeb } });
   assert.equal(asset.status, 200);
@@ -144,11 +152,10 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.notEqual(winner, -1);
   assert.equal(results[1 - winner].error.code, 'revision_conflict');
   assert.deepEqual(await rpc(workerB, jwtA, 'apply_item_change', contenders[winner]), results[winner]);
-  assert.deepEqual((await rpc(workerB, jwtB, 'list_items', {})).items, []);
+  assert.equal((await rpc(workerB, jwtB, 'list_items', {})).items.length, 1);
   const notified = await frame();
   assert.equal(notified.params._meta.revision, 1);
   assert.equal(notified.params._meta['io.modelcontextprotocol/subscriptionId'], 6);
-  await reader.cancel();
 
   const web = await workerA.fetch(origin + '/api/session', { headers: { 'cf-access-jwt-assertion': jwtWeb } });
   assert.equal(web.status, 200);
@@ -160,10 +167,10 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.deepEqual((await items.json()).items.map(row => row.notes), [contenders[winner].change.notes]);
 
   await assert.rejects(database.batch([
-    database.prepare("UPDATE user_heads SET revision=2 WHERE user_id='user-a'"),
+    database.prepare("UPDATE item_head SET revision=2 WHERE user_id='user-a'"),
     database.prepare("INSERT INTO item_outbox (user_id,revision,epoch) VALUES ('user-a',999,'epoch-a')"),
   ]));
-  assert.equal((await database.prepare("SELECT revision FROM user_heads WHERE user_id='user-a'").first()).revision, 1);
+  assert.equal((await database.prepare("SELECT revision FROM item_head WHERE user_id='user-a'").first()).revision, 1);
   assert.equal((await database.prepare("SELECT COUNT(*) AS total FROM operation_receipts WHERE user_id='user-a'").first()).total, 1);
   assert.equal((await database.prepare("SELECT COUNT(*) AS total FROM item_outbox WHERE user_id='user-a'").first()).total, 1);
 
@@ -172,17 +179,25 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.equal((await rpc(workerA, jwtA, 'apply_item_change', {
     ...change('cccccccc-cccc-4ccc-8ccc-cccccccccccc', secondId, 1),
   })).error.code, 'cutover_blocked');
+  await database.prepare("UPDATE item_credentials SET enabled=0, version=version+1 WHERE subject='mcp-a'").run();
+  const stoppedAt = performance.now();
+  assert.equal((await reader.read()).done, true);
+  assert.ok(performance.now() - stoppedAt < 4_000, 'revocation closes the stream before its normal timeout');
+  assert.equal((await workerA.fetch(origin + '/mcp', { headers: { authorization: 'Bearer ' + jwtA } })).status, 403);
+  assert.equal((await rpc(workerB, jwtB, 'list_items', {})).revision, 1);
 
   const bucket = await mf.getR2Bucket('BACKUPS', 'items-a');
   const artifact = await captureD1Backup(database);
-  const observedHeads = artifact.data.tables.user_heads.map(({ user_id, revision }) => ({ user_id, revision }));
-  const currentAdmissions = artifact.data.tables.admissions.filter(row => row.subject === 'web-a');
+  const { user_id, revision } = artifact.data.tables.item_head[0];
+  const observedHead = { user_id, revision };
+  const currentCredentials = artifact.data.tables.item_credentials.filter(row => row.subject === 'web-a');
+  const credentialLedger = { owner_id: user_id, credentials: currentCredentials };
 
   const expectedObject = await publishBackupObject(bucket, artifact);
   assert.equal(await publishBackupObject(bucket, artifact), expectedObject);
   assert.deepEqual(await readBackupObject(bucket, expectedObject), artifact);
   await assert.rejects(readBackupObject(bucket, 'a'.repeat(64)), /backup_object_incomplete/);
-  const incomplete = createBackup({ ...artifact.data.tables, admissions: currentAdmissions });
+  const incomplete = createBackup({ ...artifact.data.tables, item_credentials: currentCredentials });
   let interruptedHash;
   await assert.rejects(publishBackupObject({
     put: (key, body, options) => {
@@ -198,39 +213,44 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.deepEqual(await readBackupObject(bucket, interruptedHash), incomplete);
 
   const recovered = await readBackupObject(bucket, expectedObject);
-  const restore = createBackup(restoreBackup(recovered, currentAdmissions, 'new-epoch'));
+  const restore = createBackup(restoreBackup(recovered, credentialLedger, 'new-epoch'));
   await restoredDatabase.batch(d1Statements(restoredDatabase, d1ImportSql(restore)));
   const readback = await captureD1Backup(restoredDatabase);
-  const compared = compareRecovery({ backup: recovered, admissions: currentAdmissions, observed_heads: observedHeads }, readback);
+  const compared = compareRecovery({ backup: recovered, credential_ledger: credentialLedger, observed_head: observedHead }, readback);
   assert.deepEqual(compared.findings, []);
   const restoredWorker = await mf.getWorker('items-restored');
   const oldAuth = await restoredWorker.fetch(origin + '/mcp', { headers: { authorization: 'Bearer ' + jwtA } });
   assert.equal(oldAuth.status, 403);
+  const omittedBot = await restoredWorker.fetch(origin + '/mcp', { headers: { authorization: 'Bearer ' + jwtB } });
+  assert.equal(omittedBot.status, 403);
   const restoredWeb = await restoredWorker.fetch(origin + '/api/items', { method: 'POST', headers: {
     'cf-access-jwt-assertion': jwtWeb, 'content-type': 'application/json', origin,
   }, body: JSON.stringify({ name: 'list_items', arguments: {} }) });
   assert.equal((await restoredWeb.json()).revision, 1);
 
   const key = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000000';
-  const actor = { id: 'capacity-actor', kind: 'client' };
+  const actor = { id: 'capacity-actor', kind: 'user' };
   const makeItem = (id, parent_id = null, notes = '') => ({
     id, type: 'action', title: 'Synthetic', parent_id, project_id: null, status: 'active',
     due_at: null, defer_until: null, notes, metadata: '', description: '', order: 0, project_order: null, flagged: false,
     revision: 0, created_at: at, updated_at: at, provenance: { created_by: null, updated_by: null },
   });
-  async function seed(user, rows) {
-    await database.batch([
-      database.prepare('INSERT INTO user_heads VALUES (?,0,?)').bind(user, user),
-      database.prepare("INSERT INTO admissions VALUES (?,?, 'mcp', ?,?,'client',1,1,1)").bind(issuer, user, user, actor.id),
+  async function seed(name, rows) {
+    const db = capacityDatabases[capacityFixtures.indexOf(name)];
+    await db.batch([
+      db.prepare("INSERT INTO item_head VALUES ('user-a',0,?)").bind(name),
+      db.prepare("INSERT INTO item_credentials VALUES (?,?, 'mcp',?,'user',1,1,1)").bind(issuer, name, actor.id),
     ]);
     for (let offset = 0; offset < rows.length; offset += 10) {
       const slice = rows.slice(offset, offset + 10);
-      await database.prepare('INSERT INTO items (user_id,id,type,parent_id,project_id,status,title_key,revision,body) VALUES '
+      await db.prepare('INSERT INTO items (user_id,id,type,parent_id,project_id,status,title_key,revision,body) VALUES '
         + slice.map(() => '(?,?,?,?,?,?,?,?,?)').join(','))
-        .bind(...slice.flatMap(row => [user, row.id, row.type, row.parent_id, row.project_id, row.status,
+        .bind(...slice.flatMap(row => ['user-a', row.id, row.type, row.parent_id, row.project_id, row.status,
           JSON.stringify(row.title), row.revision, JSON.stringify(row)])).run();
     }
-    return token(user, 'mcp');
+    const worker = await mf.getWorker(name);
+    const jwt = await token(name, 'mcp');
+    return [worker, jwt];
   }
   const root = n => ({ kind: 'put_item', id: key(n), status: 'completed' });
   const measure = async (samples, fn) => {
@@ -244,7 +264,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
     return { value, durations };
   };
   const put = (subject, operation_id, expected_revision, change) =>
-    rpc(workerA, subject, 'apply_item_change', { schemaVersion: 2, operation_id, expected_revision, change });
+    rpc(...subject, 'apply_item_change', { schemaVersion: 2, operation_id, expected_revision, change });
 
   const deepRows = Array.from({ length: 2_000 }, (_, i) => makeItem(key(i + 1), i ? key(i) : null));
   const byteCount = rows => rows.reduce((sum, row) => sum + Buffer.byteLength(JSON.stringify(row)), 0);
@@ -258,12 +278,12 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   const cascade = await measure(1, () => put(deep, key(3002), 0, root(1985)));
   assert.equal(cascade.value.changes.length, 16);
   assert.equal((await put(deep, key(3003), 1, { kind: 'put_perspective', id: key(4000), name: 'All' })).revision, 2);
-  const query = () => rpc(workerA, deep, 'query_item_perspective', { id: key(4000), at });
+  const query = () => rpc(...deep, 'query_item_perspective', { id: key(4000), at });
   assert.equal((await query()).items.length, 2_000);
   const projection = await measure(5, query);
   assert.equal(projection.value.items.length, 2_000);
   assert.equal((await put(deep, key(3004), 2, { kind: 'put_item', id: key(2), notes: 'a'.repeat(65_536) })).error.code, 'state_too_large');
-  assert.equal((await rpc(workerA, deep, 'list_items', {})).revision, 2);
+  assert.equal((await rpc(...deep, 'list_items', {})).revision, 2);
 
   const model = Array.from({ length: 16 }, (_, i) => makeItem(key(i + 1), i ? key(1) : null));
   const receiptBytes = (rows, title) => Buffer.byteLength(JSON.stringify({
@@ -283,19 +303,19 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   const atLimit = await measure(1, () => put(receiptOK, key(5000), 0, { ...root(1), title }));
   assert.equal(Buffer.byteLength(JSON.stringify(atLimit.value)), 1_000_000);
   assert.equal((await put(receiptFail, key(5000), 0, { ...root(1), title: title + 'a' })).error.code, 'change_too_large');
-  assert.equal((await rpc(workerA, receiptFail, 'list_items', {})).revision, 0);
+  assert.equal((await rpc(...receiptFail, 'list_items', {})).revision, 0);
   const largeNote = '𝌆\n'.repeat(20_000) + '\0\ud800';
   const largeNoteJwt = await seed('large-note', []);
   const note = await put(largeNoteJwt, key(6000), 0, { kind: 'put_item', id: key(6001), title: 'Note', notes: largeNote });
   assert.equal(note.changes[0].after.notes, largeNote);
-  const largeBackup = await captureD1Backup(database);
+  const largeBackup = await captureD1Backup(capacityDatabases[capacityFixtures.indexOf('large-note')]);
   assert.throws(() => d1ImportSql(largeBackup), /sql_statement_budget_exceeded/);
   const imported = await applyD1Backup(boundDatabase, largeBackup);
   assert.deepEqual(imported.manifest, largeBackup.manifest);
   await assert.rejects(applyD1Backup(boundDatabase, largeBackup));
   assert.deepEqual((await captureD1Backup(boundDatabase)).manifest, largeBackup.manifest);
   const boundWorker = await mf.getWorker('items-bound');
-  assert.equal((await rpc(boundWorker, largeNoteJwt, 'list_items', {})).items[0].notes, largeNote);
+  assert.equal((await rpc(boundWorker, largeNoteJwt[1], 'list_items', {})).items[0].notes, largeNote);
 
   t.diagnostic(JSON.stringify({ elapsed_ms: {
     cascade_16_at_2000: cascade.durations, warmed_query_2000: projection.durations, receipt_1000000: atLimit.durations,

@@ -12,7 +12,7 @@ import { createPostgresActionStore, cursorScope } from '../../lib/adapters/postg
 import { issuePrincipal } from '../../lib/server/node/principal.ts';
 import { actionCall } from '../../lib/application/action-service.ts';
 import { postgresFixture } from '../helpers/postgres.mjs';
-import { convertLegacy, createBackup, d1ImportSql, readTables } from '../../scripts/cloudflare-transfer.mjs';
+import { convertLegacy, createBackup, d1ImportSql, readTables, restoreBackup } from '../../scripts/cloudflare-transfer.mjs';
 
 const execFile = promisify(execFileCallback);
 const at = '2026-12-16T09:00:00.000Z';
@@ -30,7 +30,7 @@ function manifest(data) {
   };
 }
 
-test('a real v10 synthetic Postgres export converts, reads back and restores with an independent admission ledger', async t => {
+test('a real v10 synthetic Postgres export converts, reads back and restores with an independent credential ledger', async t => {
   const pg = await postgresFixture();
   t.after(() => pg.close());
   const directory = await mkdtemp(join(tmpdir(), 'item-transfer-'));
@@ -53,7 +53,7 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
     ['https://legacy.example.test', 'synthetic', user]);
   const data = JSON.parse(JSON.stringify(await exportData(pg.admin)));
   const converted = convertLegacy(data, manifest(data), { epoch: 'import', at });
-  assert.equal(converted.tables.user_heads[0].revision, 4);
+  assert.equal(converted.tables.item_head[0].revision, 4);
   assert.deepEqual(converted.tables.perspectives.map(row => JSON.parse(row.body).type), ['action', 'action']);
   assert.deepEqual(converted.tables.perspectives.map(row => JSON.parse(row.body).definition.definition_version), [2, 2]);
   assert.deepEqual(JSON.parse(converted.tables.perspectives.find(row => row.id === view).body).definition.query,
@@ -64,7 +64,7 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   assert.equal(action.metadata, 'raw edit context');
   assert.equal(action.project_id, project);
   assert.equal(action.provenance.created_by.id, 'client');
-  assert.deepEqual(converted.tables.admissions, []);
+  assert.deepEqual(converted.tables.item_credentials, []);
 
   const collision = structuredClone(data);
   collision.tables['state.projects'][0].id = item;
@@ -74,12 +74,17 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   missingWatermark.tables['state.operations'] = [];
   assert.throws(() => convertLegacy(missingWatermark, manifest(missingWatermark), { epoch: 'import', at }), /source_watermark_mismatch/);
 
+  const mixedOwners = structuredClone(data);
+  mixedOwners.tables['identity.subjects'].push({ ...mixedOwners.tables['identity.subjects'][0],
+    subject: 'unrelated', user_id: 'unrelated-owner' });
+  assert.throws(() => convertLegacy(mixedOwners, manifest(mixedOwners), { epoch: 'import', at }), /mixed_source_owners/);
+
   const source = join(directory, 'synthetic-export.json');
   const target = join(directory, 'candidate.sqlite');
   const backup = join(directory, 'backup.json');
   const restored = join(directory, 'restored.sqlite');
   const sql = join(directory, 'candidate.sql');
-  const ledger = join(directory, 'admissions.json');
+  const ledger = join(directory, 'item_credentials.json');
   await writeFile(source, JSON.stringify(data), { mode: 0o600 });
   await writeFile(source + '.manifest.json', JSON.stringify(manifest(data)), { mode: 0o600 });
   const run = (...args) => execFile(process.execPath, ['--import', './scripts/testing/register-loader.mjs', 'scripts/cloudflare-transfer.mjs', ...args]);
@@ -89,11 +94,18 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   assert.equal(audit.projectionSha256, converted.projectionSha256);
 
   const db = new DatabaseSync(target);
-  const oldEpoch = db.prepare('SELECT epoch FROM user_heads').get().epoch;
-  db.prepare('INSERT INTO admissions VALUES (?,?,?,?,?,?,?,?,?)').run(
-    'https://access.example.test', 'synthetic', 'mcp', user, 'bot', 'bot', 1, 1, 0);
+  const oldEpoch = db.prepare('SELECT epoch FROM item_head').get().epoch;
+  db.prepare('INSERT INTO item_credentials VALUES (?,?,?,?,?,?,?,?)').run(
+    'https://access.example.test', 'access-service:0123456789abcdef0123456789abcdef.access', 'mcp', 'bot', 'bot', 1, 1, 0);
   db.close();
   await run('backup', target, backup);
+  const artifact = JSON.parse(await readFile(backup, 'utf8'));
+  const unrelated = structuredClone(artifact.data.tables);
+  unrelated.items[0].user_id = 'unrelated';
+  assert.throws(() => createBackup(unrelated), /invalid_owner_rows/);
+  assert.throws(() => restoreBackup(artifact, { owner_id: 'unrelated', credentials: [] }, 'rotated'), /invalid_current_credentials/);
+  const [credential] = artifact.data.tables.item_credentials;
+  assert.throws(() => restoreBackup(artifact, { owner_id: user, credentials: [{ ...credential, enabled: 0 }] }, 'rotated'), /stale_credential/);
   await run('sql', backup, sql);
   const staged = new DatabaseSync(':memory:');
   t.after(() => staged.close());
@@ -108,13 +120,13 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   const row = large.items.find(row => row.id === item);
   row.body = JSON.stringify({ ...JSON.parse(row.body), notes: 'a'.repeat(65_536) });
   assert.throws(() => d1ImportSql(createBackup(large)), /sql_statement_budget_exceeded/);
-  await writeFile(ledger, '[]', { mode: 0o600 });
+  await writeFile(ledger, JSON.stringify({ owner_id: user, credentials: [] }), { mode: 0o600 });
   await run('restore', backup, restored, ledger);
   const result = new DatabaseSync(restored, { readOnly: true });
   t.after(() => result.close());
-  assert.notEqual(result.prepare('SELECT epoch FROM user_heads').get().epoch, oldEpoch);
-  assert.equal(result.prepare('SELECT revision FROM user_heads').get().revision, 4);
-  assert.equal(result.prepare('SELECT enabled FROM admissions').get().enabled, 0);
+  assert.notEqual(result.prepare('SELECT epoch FROM item_head').get().epoch, oldEpoch);
+  assert.equal(result.prepare('SELECT revision FROM item_head').get().revision, 4);
+  assert.equal(result.prepare('SELECT enabled FROM item_credentials').get().enabled, 0);
   assert.equal(result.prepare('SELECT COUNT(*) AS count FROM legacy_records').get().count, audit.counts.legacy_records);
   assert.equal(JSON.parse(result.prepare('SELECT body FROM items WHERE id=?').get(item).body).notes, exactNotes);
   await assert.rejects(run('restore', backup, restored, ledger));
@@ -126,7 +138,10 @@ test('D1 upgrade reserves existing archive IDs without replacing imported Undo p
   const migration = name => readFileSync(new URL('../../db/d1/migrations/' + name, import.meta.url), 'utf8');
   for (const name of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql'])
     database.exec(migration(name));
-  database.prepare('INSERT INTO user_heads VALUES (?, ?, ?)').run(user, 0, 'synthetic');
+  database.prepare('INSERT INTO item_head VALUES (?, ?, ?)').run(user, 0, 'synthetic');
+  assert.throws(() => database.prepare('INSERT INTO item_head VALUES (?, ?, ?)').run('unrelated-owner', 0, 'other'));
+  assert.throws(() => database.prepare('UPDATE item_head SET user_id=?').run('unrelated-owner'));
+  assert.throws(() => database.prepare('DELETE FROM item_head').run());
   const archive = database.prepare('INSERT INTO legacy_records VALUES (?,?,?,?)');
   archive.run(user, 'state.operations', item, '{}');
   archive.run(user, 'state.operations', project, '{}');

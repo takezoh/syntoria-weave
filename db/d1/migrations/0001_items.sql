@@ -1,25 +1,42 @@
-CREATE TABLE user_heads (
-  user_id TEXT PRIMARY KEY NOT NULL,
+CREATE TABLE item_head (
+  user_id TEXT PRIMARY KEY NOT NULL CHECK (length(user_id) BETWEEN 1 AND 512),
   revision INTEGER NOT NULL CHECK (revision >= 0),
   epoch TEXT NOT NULL
 );
 
-CREATE TABLE admissions (
+CREATE UNIQUE INDEX singleton_item_head ON item_head((1));
+
+CREATE TRIGGER protect_item_owner_insert BEFORE INSERT ON item_head
+WHEN EXISTS (SELECT 1 FROM item_head)
+BEGIN SELECT RAISE(ABORT, 'item owner is already bound'); END;
+
+CREATE TRIGGER protect_item_owner_update BEFORE UPDATE OF user_id ON item_head
+WHEN NEW.user_id <> OLD.user_id
+BEGIN SELECT RAISE(ABORT, 'item owner cannot change'); END;
+
+CREATE TRIGGER protect_item_owner_delete BEFORE DELETE ON item_head
+BEGIN SELECT RAISE(ABORT, 'item owner cannot be removed'); END;
+
+CREATE TABLE item_credentials (
   issuer TEXT NOT NULL,
   subject TEXT NOT NULL,
   channel TEXT NOT NULL CHECK (channel IN ('web', 'mcp')),
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
   actor_id TEXT NOT NULL,
-  actor_kind TEXT NOT NULL CHECK (actor_kind IN ('user', 'client', 'bot')),
+  actor_kind TEXT NOT NULL CHECK (actor_kind IN ('user', 'bot')),
   version INTEGER NOT NULL CHECK (version > 0),
   enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
   can_write INTEGER NOT NULL CHECK (can_write IN (0, 1)),
   PRIMARY KEY (issuer, subject, channel),
-  CHECK ((channel = 'web') = (actor_kind = 'user'))
+  CHECK (channel = 'mcp' OR actor_kind = 'user'),
+  CHECK ((actor_kind = 'bot') = (substr(subject, 1, 15) = 'access-service:'))
 );
 
+CREATE TRIGGER require_bound_item_owner BEFORE INSERT ON item_credentials
+WHEN NOT EXISTS (SELECT 1 FROM item_head)
+BEGIN SELECT RAISE(ABORT, 'bind the item owner before adding credentials'); END;
+
 CREATE TABLE items (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   id TEXT NOT NULL,
   type TEXT NOT NULL CHECK (type IN ('action', 'project')),
   parent_id TEXT,
@@ -57,7 +74,7 @@ CREATE TABLE thread_posts (
 );
 
 CREATE TABLE tags (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   id TEXT NOT NULL,
   parent_id TEXT,
   title_key TEXT NOT NULL,
@@ -85,7 +102,7 @@ CREATE TABLE tag_assignments (
 CREATE INDEX assignments_by_tag ON tag_assignments(user_id, tag_id, item_id);
 
 CREATE TABLE perspectives (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   id TEXT NOT NULL,
   revision INTEGER NOT NULL CHECK (revision >= 0),
   body TEXT NOT NULL CHECK (json_valid(body)),
@@ -93,12 +110,12 @@ CREATE TABLE perspectives (
 );
 
 CREATE TABLE operation_receipts (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   operation_id TEXT NOT NULL,
   revision INTEGER NOT NULL CHECK (revision > 0),
   canonical_payload TEXT NOT NULL,
   actor_id TEXT NOT NULL,
-  actor_kind TEXT NOT NULL CHECK (actor_kind IN ('user', 'client', 'bot')),
+  actor_kind TEXT NOT NULL CHECK (actor_kind IN ('user', 'bot')),
   committed_at TEXT NOT NULL,
   undo_of TEXT,
   delta TEXT NOT NULL CHECK (json_valid(delta)),
@@ -121,7 +138,7 @@ CREATE TABLE item_outbox (
 CREATE INDEX pending_outbox ON item_outbox(user_id, revision) WHERE enqueued_at IS NULL;
 
 CREATE TABLE legacy_records (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   source_table TEXT NOT NULL,
   source_key TEXT NOT NULL,
   body TEXT NOT NULL CHECK (json_valid(body)),
@@ -129,7 +146,7 @@ CREATE TABLE legacy_records (
 );
 
 CREATE TABLE item_versions (
-  user_id TEXT NOT NULL REFERENCES user_heads(user_id),
+  user_id TEXT NOT NULL REFERENCES item_head(user_id),
   entity TEXT NOT NULL CHECK (entity IN ('items', 'posts', 'tags', 'assignments', 'perspectives')),
   entity_key TEXT NOT NULL,
   revision INTEGER NOT NULL CHECK (revision > 0),

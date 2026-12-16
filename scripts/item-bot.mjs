@@ -40,7 +40,7 @@ export function createItemBotStore(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS item_checkpoint (
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), endpoint TEXT NOT NULL,
-      user_scope TEXT NOT NULL, revision INTEGER NOT NULL, cursor TEXT NOT NULL
+      store_scope TEXT NOT NULL, revision INTEGER NOT NULL, cursor TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS observed_items (
       id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL CHECK(json_valid(body))
@@ -50,11 +50,11 @@ export function createItemBotStore(db) {
   function commit(prior, result, apply) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const current = db.prepare('SELECT endpoint, user_scope, revision, cursor FROM item_checkpoint').get() ?? null;
+      const current = db.prepare('SELECT endpoint, store_scope, revision, cursor FROM item_checkpoint').get() ?? null;
       if (JSON.stringify(prior) !== JSON.stringify(current)) throw new Error('Bot checkpoint changed concurrently.');
       apply();
       db.prepare(`INSERT INTO item_checkpoint VALUES (1, ?, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE
-        SET revision=excluded.revision, cursor=excluded.cursor`).run(result.endpoint, result.user_scope, result.revision, result.cursor);
+        SET revision=excluded.revision, cursor=excluded.cursor`).run(result.endpoint, result.store_scope, result.revision, result.cursor);
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
@@ -63,7 +63,7 @@ export function createItemBotStore(db) {
   }
   const put = item => save.run(item.id, JSON.stringify(item));
   return {
-    checkpoint: () => db.prepare('SELECT endpoint, user_scope, revision, cursor FROM item_checkpoint').get() ?? null,
+    checkpoint: () => db.prepare('SELECT endpoint, store_scope, revision, cursor FROM item_checkpoint').get() ?? null,
     snapshot(prior, next, rows) {
       commit(prior, next, () => {
         db.exec('DELETE FROM observed_items');
@@ -84,7 +84,7 @@ export function createItemBotStore(db) {
 }
 
 function requirePage(page) {
-  if (!page || typeof page.change_cursor !== 'string' || typeof page.account_scope !== 'string'
+  if (!page || typeof page.change_cursor !== 'string' || typeof page.store_scope !== 'string'
       || !Number.isSafeInteger(page.revision) || !Array.isArray(page.items) || !(page.next_id === null || typeof page.next_id === 'string'))
     throw new Error('Invalid snapshot page.');
   return page;
@@ -92,7 +92,7 @@ function requirePage(page) {
 
 async function snapshot(store, invoke, endpoint, prior) {
   const first = requirePage(await invoke('list_items', {}));
-  if (prior && prior.user_scope !== first.account_scope) throw new Error('The authenticated account changed.');
+  if (prior && prior.store_scope !== first.store_scope) throw new Error('The checkpoint belongs to a different Item store.');
   const items = new Map();
   let page = first;
   for (;;) {
@@ -102,10 +102,10 @@ async function snapshot(store, invoke, endpoint, prior) {
     }
     if (page.next_id === null) break;
     page = requirePage(await invoke('list_items', { after_id: page.next_id, snapshot_cursor: first.change_cursor }));
-    if (page.change_cursor !== first.change_cursor || page.account_scope !== first.account_scope)
+    if (page.change_cursor !== first.change_cursor || page.store_scope !== first.store_scope)
       throw new RestartSnapshot();
   }
-  const next = { endpoint, user_scope: first.account_scope, revision: first.revision, cursor: first.change_cursor };
+  const next = { endpoint, store_scope: first.store_scope, revision: first.revision, cursor: first.change_cursor };
   store.snapshot(prior, next, items.values());
   return next;
 }
