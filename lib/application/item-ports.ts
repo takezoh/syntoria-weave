@@ -25,7 +25,8 @@ export interface ItemStore {
   page(after: string, limit: number, inbox: boolean): Promise<ItemPage>;
   thread(item: string, after: string, limit: number): Promise<readonly ItemThreadPost[]>;
   perspectives(): Promise<readonly ItemPerspective[]>;
-  snapshot(postItem?: string, undoTarget?: ItemReceipt): Promise<ItemMutationState>;
+  tags(): Promise<Pick<ItemSnapshot, 'tags' | 'assignments'> & { revision: number }>;
+  snapshot(postItems?: readonly string[], undoTarget?: ItemReceipt): Promise<ItemMutationState>;
   receipt(operation: string): Promise<StoredItemReceipt | null>;
   hasImportedOperation(operation: string): Promise<boolean>;
   history(after: number, through: number | null, limit: number, expiresBefore: string): Promise<ItemHistory>;

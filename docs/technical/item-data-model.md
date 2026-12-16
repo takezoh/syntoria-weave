@@ -32,11 +32,13 @@ A Perspective saves a query and an optional Item type. Evaluation reads the curr
 
 ## Writes, Undo, and the change feed
 
-Web and MCP writes use schema version 2, an operation ID, and the expected store revision. The service checks the current receipt before planning a change. A replay with the same canonical input returns the saved receipt. Different input with the same operation ID fails.
+Web and MCP writes use schema version 2, an operation ID, and the expected store revision. A preview reads the same planner at one revision without saving. A write can contain an ordered batch with one receipt. The service checks the current receipt before planning a change. A replay with the same canonical input returns the saved receipt. Different input with the same operation ID fails.
 
 A commit advances the store revision and saves changed records, record version markers, the receipt, and the outbox event in one transaction. The receipt records the actor and before and after values. Undo applies to changes committed in the Item store. It checks the relevant record versions and current references and writes a new receipt. Undo fails when it would discard a later edit or leave a Thread reply, Tag assignment, Perspective reference, or Item edge dangling.
 
 `list_items` returns a store scope, revision, and change cursor. Subsequent snapshot pages use the same cursor. `get_changes` returns contiguous receipts through a fixed upper revision. A stale epoch or missing history requires a new snapshot. The Bot applies the Item deltas and advances its local cursor in one SQLite transaction. A Queue webhook or MCP live notification hints that a caller should reread the feed. The notification contains the committed revision. A live notification also includes the owner- and epoch-scoped cursor.
+
+See the [Item MCP operations](item-mcp-api.md) for tool arguments and workflows.
 
 ## D1 tables
 
@@ -50,7 +52,7 @@ A commit advances the store revision and saves changed records, record version m
 | Receipt and event | `operation_receipts` stores the canonical request and deltas. `item_versions` records the most recent revision by entity key. `item_outbox` stores enqueuing state. `item_subscriptions`, `item_deliveries`, and `item_dead_letters` track delivery and redrive. |
 | Import archive | `legacy_records` preserves retained v10 rows. `imported_operation_ids` reserves independent legacy operation IDs for deduplication. |
 
-D1 retains source owner provenance in business, archive, and delivery keys. Foreign keys bind those records to the one owner and prevent importing unrelated rows. The pure transition code also checks compound cycles, lifecycle, and downstream references. The planner limits collection counts to 2,000 and a commit to 16 changed records or a 1,000,000-byte receipt. Large changes fail before commit.
+D1 retains source owner provenance in business, archive, and delivery keys. Foreign keys bind those records to the one owner and prevent importing unrelated rows. The pure transition code also checks compound cycles, lifecycle, and downstream references. The planner limits collection counts to 2,000 and a commit to 32 changed records or a 1,000,000-byte receipt. Large changes fail before commit.
 
 ## One-way import
 

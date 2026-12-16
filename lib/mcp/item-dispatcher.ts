@@ -1,3 +1,4 @@
+import { itemPreviewTool } from '../application/item-service';
 import { ActionError, exact, object } from '../domain/values';
 import { ITEM_APP_URI, ITEM_STATE_URI, acceptedItemResources, itemAppResource, itemStateResource } from './item-resources';
 import {
@@ -5,40 +6,26 @@ import {
   SUPPORTED_VERSIONS, negotiate, rpcError, type McpHeaders, type RequestId,
 } from './protocol';
 
+import {
+  boolean, changeChoice, changeInput, expectedRevision, inputVocabulary, objectSchema, optionalItemType,
+  query, results, resultSchema, schemaVersion, text, timestamp, uuid,
+} from './item-tool-schemas';
+
 export const itemServer = { name: 'action-tools', version: '0.4.0' };
-const instructions = 'Read list_items before edits. Preserve the exact operation ID and arguments after a lost response. Events hint that get_changes should be read.';
-const uuid = { type: 'string', format: 'uuid' };
+const instructions = 'Read the current revision, preview the proposed change, then apply the same input with a new operation ID. After a lost response, look up the ID and preserve the exact arguments for replay. Events are hints to read get_changes.';
 const page = { after_id: uuid, limit: { type: 'integer', minimum: 1, maximum: 50 } };
-const write = { schemaVersion: { const: 2 }, operation_id: uuid, expected_revision: { type: 'integer', minimum: 0 } };
-const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[] = [], readOnlyHint = true) => ({
+const proposal = { schemaVersion, expected_revision: expectedRevision, ...changeInput };
+const proposalKeys = ['schemaVersion', 'expected_revision'];
+const tool = (name: string, description: string, properties: Record<string, Record<string, unknown>>,
+  output: Record<string, unknown>, required: string[] = [], conditions: Record<string, unknown> = {}, readOnlyHint = true) => ({
   name, description, annotations: { readOnlyHint },
-  inputSchema: { type: 'object', properties: { ...properties, store_scope: { type: 'string', description: 'Bind an Item view request to the store_scope returned by list_items.' } }, required, additionalProperties: false },
+  inputSchema: {
+    ...objectSchema({ ...properties, store_scope: { ...text, description: 'Bind the request to the store_scope returned by list_items.' } }, required),
+    ...conditions,
+  },
+  outputSchema: resultSchema(output),
 });
-const properties = (fields: Record<string, unknown>, kind: string, required: string[]) => ({
-  type: 'object', properties: { kind: { const: kind }, ...fields }, required: ['kind', ...required], additionalProperties: false,
-});
-const text = { type: 'string' };
-const count = { type: 'integer', minimum: 0 };
-const bool = { type: 'boolean' };
-const instant = { type: ['string', 'null'] };
-const nullableId = { anyOf: [uuid, { type: 'null' }] };
-const itemType = { enum: ['action', 'project'] };
-const change = {
-  oneOf: [
-    properties({
-      id: uuid, type: itemType, title: text, parent_id: nullableId, project_id: nullableId,
-      status: { enum: ['active', 'on-hold', 'completed', 'dropped'] }, due_at: instant,
-      defer_until: instant, defer_date: text, timezone: text, notes: text, metadata: text,
-      description: text, order: count, project_order: count, flagged: bool,
-    }, 'put_item', ['id']),
-    properties({ id: uuid, item_id: uuid, reply_to: nullableId, text }, 'post_thread', ['id', 'item_id', 'text']),
-    properties({ id: uuid, name: text, description: text, parent_id: nullableId, order: count }, 'put_tag', ['id']),
-    properties({ item_id: uuid, tag_id: uuid, assigned: bool }, 'set_item_tag', ['item_id', 'tag_id', 'assigned']),
-    properties({ id: uuid, name: text, description: text, type: { enum: ['action', 'project', null] },
-      query: { type: 'object' } }, 'put_perspective', ['id']),
-  ],
-};
-const openItems = { ...tool('open_items', 'Open the same Items and Threads used by the Web UI.', {}),
+const openItems = { ...tool('open_items', 'Open the same Item view and Threads used by Web and read the first page.', {}, results.list),
   _meta: {
     ui: { resourceUri: ITEM_APP_URI, visibility: ['model', 'app'] },
     'openai/ui': { entrypoints: [{ type: 'global' }, { type: 'thread' }] },
@@ -47,22 +34,35 @@ const openItems = { ...tool('open_items', 'Open the same Items and Threads used 
 };
 
 const tools = [
-  tool('list_items', 'Read a page of Items with its revision and starting change cursor. Pass the returned change_cursor as snapshot_cursor to continue the snapshot.', {
-    ...page, inbox: bool, snapshot_cursor: text,
+  tool('list_items', 'Read Items at a store revision. Inbox means unfinished Actions with no explicit membership. For the next ID page, use next_id as after_id and pass the first change_cursor as snapshot_cursor. Use query_item_perspective for filtering and display order.', {
+    ...page, inbox: boolean, snapshot_cursor: text,
+  }, results.list, [], { if: { required: ['after_id'] }, then: { required: ['snapshot_cursor'] } }),
+  tool('list_item_thread', 'Read posts on one Item. Use next_id for the next page. Use reply_to to relate replies to their parents.', {
+    ...page, item_id: uuid,
+  }, results.postList, ['item_id']),
+  tool('list_item_tags', 'Read Tag definitions and direct Item–Tag assignments together at one revision.', {}, results.tags),
+  tool('list_item_perspectives', 'Read saved View definitions and their Item type filters.', {}, results.perspectives),
+  tool('query_item_perspective', 'Evaluate a saved View by ID or a temporary query with an optional Item type. Returns the matching Items, current revision and evaluation instant. The query never saves a View.', {
+    id: uuid, query, type: optionalItemType, at: timestamp,
+  }, results.view, [], {
+    $defs: inputVocabulary,
+    oneOf: [{ required: ['id'], not: { anyOf: [{ required: ['query'] }, { required: ['type'] }] } }, { required: ['query'], not: { required: ['id'] } }],
   }),
-  tool('list_item_thread', 'Read posts on an Item.', { ...page, item_id: uuid }, ['item_id']),
-  tool('list_item_perspectives', 'Read saved perspective definitions.', {}),
-  tool('query_item_perspective', 'Evaluate a saved perspective at an optional explicit instant.', { id: uuid, at: text }, ['id']),
-  tool('get_changes', 'Read committed Item operations after a snapshot or continuation cursor.', {
+  tool('get_changes', 'Read committed Item operations after a snapshot or continuation cursor. On cursor reset, start from a fresh snapshot.', {
     cursor: text, limit: { type: 'integer', minimum: 1, maximum: 20 },
-  }, ['cursor']),
-  tool('get_item_operation', 'Look up the outcome of an operation after a lost response.', {
+  }, results.feed, ['cursor']),
+  tool('get_item_operation', 'Look up an exact operation ID after a lost response. A committed receipt identifies the saved result. An imported ID cannot be replayed or undone.', {
     operation_id: uuid,
-  }, ['operation_id']),
-  tool('apply_item_change', 'Apply one Item, Thread, tag or perspective change at the expected user revision.', { ...write, change },
-    [...Object.keys(write), 'change'], false),
-  tool('undo_item_change', 'Compensate an operation whose affected records still match its receipt.', { ...write, undo_of: uuid },
-    [...Object.keys(write), 'undo_of'], false),
+  }, results.operation, ['operation_id']),
+  tool(itemPreviewTool, 'With write permission, inspect the before and projected after records for a change or ordered batch at the current revision. Preview never reserves IDs, writes or enqueues delivery.', {
+    ...proposal,
+  }, results.preview, proposalKeys, { $defs: inputVocabulary, ...changeChoice }),
+  tool('apply_item_change', 'Apply a change or ordered batch atomically at the expected revision. Create referenced records first and change each record at most once. Reuse the exact operation ID and arguments only to resolve an unknown outcome.', {
+    ...proposal, operation_id: uuid,
+  }, results.receipt, [...proposalKeys, 'operation_id'], { $defs: inputVocabulary, ...changeChoice }, false),
+  tool('undo_item_change', 'Undo one committed Item operation, including a batch, when its records and their references still allow reversal. Uses its own operation ID and expected revision.', {
+    schemaVersion, expected_revision: expectedRevision, operation_id: uuid, undo_of: uuid,
+  }, results.receipt, [...proposalKeys, 'operation_id', 'undo_of'], {}, false),
 ];
 
 export async function dispatchItemMcp(
@@ -114,7 +114,7 @@ export async function dispatchItemMcp(
         contents: [{ uri: ITEM_STATE_URI, mimeType: itemStateResource.mimeType, text: JSON.stringify(await invoke('list_items', {})) }],
       });
       return rpcError(id, 200, INVALID_PARAMS, 'Unknown resource.');
-    case 'tools/list': return result({ tools: available.filter(definition => canWrite || definition.annotations.readOnlyHint) });
+    case 'tools/list': return result({ tools: available.filter(definition => canWrite || (definition.annotations.readOnlyHint && definition.name !== itemPreviewTool)) });
     case 'tools/call': {
       if (typeof params.name !== 'string' || !available.some(definition => definition.name === params.name))
         return rpcError(id, 200, INVALID_PARAMS, 'Unknown tool.');

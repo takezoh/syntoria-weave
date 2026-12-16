@@ -1,10 +1,9 @@
 import { decodeChangeCursor, encodeChangeCursor } from '../data/model/cursor-token';
-import { itemDeltaKey } from '../data/model/item-history';
 import { ActionError, canonical, exact, fail, id, instant, object } from '../domain/values';
-import { evaluateItemPerspective, planItemChange, planItemUndo } from '../domain/item';
+import { evaluateItemPerspective, evaluateItemView, itemDeltaKey, itemType, planItemChanges, planItemUndo } from '../domain/item';
 import { assertItemCollectionBudget, MAX_ITEM_CHANGES, MAX_ITEM_RECEIPT_BYTES, serializedItemBytes } from '../domain/item-budget';
-import type { ItemReceipt } from '../data/types';
-import type { ItemAccess, ItemStore } from './item-ports';
+import type { ItemDelta, ItemReceipt, ItemSnapshot } from '../data/types';
+import type { ItemAccess, ItemHead, ItemStore } from './item-ports';
 
 type Dependencies = Readonly<{
   store: ItemStore;
@@ -15,6 +14,9 @@ type Dependencies = Readonly<{
 }>;
 
 export const itemWriteTools = ['apply_item_change', 'undo_item_change'] as const;
+export const itemPreviewTool = 'preview_item_change';
+const previewOperation = '00000000-0000-4000-8000-000000000000';
+const changeKeys = ['change', 'changes'] as const;
 
 function integer(input: unknown, min: number, max: number) {
   if (typeof input !== 'number' || !Number.isSafeInteger(input) || input < min || input > max)
@@ -31,14 +33,71 @@ function conflict(): never {
   return fail('revision_conflict', 'State changed. Read the latest revision before making a new write.', 409);
 }
 
+function operations(args: Record<string, unknown>) {
+  const single = Object.hasOwn(args, 'change');
+  if (single === Object.hasOwn(args, 'changes')) fail('invalid_input', 'Provide change or changes.');
+  const inputs = single ? [args.change] : args.changes;
+  if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > MAX_ITEM_CHANGES)
+    fail('invalid_input', 'The batch must contain between 1 and ' + MAX_ITEM_CHANGES + ' changes.');
+  return inputs.map(object);
+}
+
+function threads(inputs: readonly Record<string, unknown>[], target: ItemReceipt | undefined) {
+  const items = new Set<string>();
+  for (const input of inputs) if (input.kind === 'post_thread') items.add(id(input.item_id));
+  for (const row of target?.changes ?? []) {
+    if (row.table === 'items' && !row.before && row.after) items.add(row.after.id);
+    if (row.table === 'posts') items.add((row.after ?? row.before)!.item_id);
+  }
+  return [...items];
+}
+
+function checkReceiptBudget(snapshot: ItemSnapshot, receipt: ItemReceipt, payload: string) {
+  assertItemCollectionBudget(snapshot, receipt.changes);
+  const receiptBytes = serializedItemBytes(receipt);
+  if (receipt.changes.length > MAX_ITEM_CHANGES || receiptBytes > MAX_ITEM_RECEIPT_BYTES
+      || receiptBytes + new TextEncoder().encode(payload).length > 1_900_000)
+    fail('change_too_large', 'The operation exceeds the atomic write budget.', 413);
+}
+
 export function createItemService({ store, access, now, changeScope, storeScope }: Dependencies) {
-  async function write(name: string, args: Record<string, unknown>) {
+  function writeRevision(args: Record<string, unknown>) {
     if (!access.canWrite) fail('insufficient_scope', 'Write permission is required.', 403);
-    const undo = name === 'undo_item_change';
-    exact(args, ['schemaVersion', 'operation_id', 'expected_revision', undo ? 'undo_of' : 'change']);
     if (args.schemaVersion !== 2) fail('invalid_input', 'schemaVersion must be 2.');
+    return integer(args.expected_revision, 0, Number.MAX_SAFE_INTEGER - 1);
+  }
+
+  function contextAt(head: ItemHead, revision: number) {
+    if (head.write_fenced) fail('cutover_blocked', 'This database has not passed cutover reconciliation.', 503);
+    if (head.revision !== revision) return conflict();
+    return { revision: revision + 1, now: now(), actor: access.actor };
+  }
+
+  function checkedReceipt(operation: string, undoOf: string | null, context: ReturnType<typeof contextAt>,
+    snapshot: ItemSnapshot, changes: readonly ItemDelta[], payload: string): ItemReceipt {
+    const receipt = {
+      operation_id: operation, revision: context.revision, actor: context.actor, committed_at: context.now, undo_of: undoOf, changes,
+    };
+    checkReceiptBudget(snapshot, receipt, payload);
+    return receipt;
+  }
+
+  async function preview(args: Record<string, unknown>) {
+    const revision = writeRevision(args);
+    exact(args, ['schemaVersion', 'expected_revision', ...changeKeys]);
+    const inputs = operations(args);
+    const { head, snapshot } = await store.snapshot(threads(inputs, undefined));
+    const context = contextAt(head, revision);
+    const payload = canonical({ name: 'apply_item_change', arguments: { ...args, operation_id: previewOperation } });
+    const { changes } = checkedReceipt(previewOperation, null, context, snapshot, planItemChanges(snapshot, inputs, context), payload);
+    return { revision, evaluated_at: context.now, changes };
+  }
+
+  async function write(name: string, args: Record<string, unknown>) {
+    const revision = writeRevision(args);
+    const undo = name === 'undo_item_change';
+    exact(args, ['schemaVersion', 'operation_id', 'expected_revision', ...(undo ? ['undo_of'] : changeKeys)]);
     const operation = id(args.operation_id);
-    const revision = integer(args.expected_revision, 0, Number.MAX_SAFE_INTEGER - 1);
     const payload = canonical({ name, arguments: args });
     const prior = await store.receipt(operation);
     if (prior !== null) return matchesReplay(prior, payload);
@@ -48,27 +107,13 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     const target = undoOf === null ? null : await store.receipt(undoOf);
     if (undo && (!target || target.receipt.undo_of !== null || JSON.parse(target.payload).name === 'undo_item_change'))
       fail('not_undoable', 'This operation cannot be undone.', 409);
-    const body = undo ? null : object(args.change);
-    const createdItem = target?.receipt.changes.find(delta => delta.table === 'items' && delta.before === null);
-    const createdItemId = createdItem?.table === 'items' ? createdItem.after?.id : undefined;
-    const postItem = body?.kind === 'post_thread' ? id(body.item_id)
-      : target?.receipt.changes.find(delta => delta.table === 'posts')?.after?.item_id ?? createdItemId;
-    const { head, snapshot, targetVersions, alreadyUndone } = await store.snapshot(postItem, target?.receipt);
+    const inputs = undo ? [] : operations(args);
+    const { head, snapshot, targetVersions, alreadyUndone } = await store.snapshot(threads(inputs, target?.receipt), target?.receipt);
     const replay = await store.receipt(operation);
     if (replay !== null) return matchesReplay(replay, payload);
-    if (head.write_fenced) fail('cutover_blocked', 'This database has not passed cutover reconciliation.', 503);
-    if (head.revision !== revision) return conflict();
-    const timestamp = now();
-    const context = { revision: revision + 1, now: timestamp, actor: access.actor };
-    const changes = target ? planUndo(target.receipt) : planItemChange(snapshot, body, context);
-    assertItemCollectionBudget(snapshot, changes);
-    const receipt = {
-      operation_id: operation, revision: context.revision, actor: access.actor, committed_at: timestamp, undo_of: undoOf, changes,
-    };
-    const encoder = new TextEncoder();
-    const receiptBytes = serializedItemBytes(receipt);
-    if (changes.length > MAX_ITEM_CHANGES || receiptBytes > MAX_ITEM_RECEIPT_BYTES || receiptBytes + encoder.encode(payload).length > 1_900_000)
-      fail('change_too_large', 'The operation exceeds the atomic write budget.', 413);
+    const context = contextAt(head, revision);
+    const changes = target ? planUndo(target.receipt) : planItemChanges(snapshot, inputs, context);
+    const receipt = checkedReceipt(operation, undoOf, context, snapshot, changes, payload);
     try {
       await store.commit({ expected: head, stored: { payload, receipt } });
     } catch {
@@ -169,6 +214,7 @@ export function createItemService({ store, access, now, changeScope, storeScope 
       case 'list_items': return list(args);
       case 'get_changes': return changes(args);
       case 'get_item_operation': return receipt(args);
+      case itemPreviewTool: return preview(args);
       case 'list_item_thread': {
         exact(args, ['item_id', 'after_id', 'limit']);
         const limit = args.limit === undefined ? 25 : integer(args.limit, 1, 50);
@@ -179,15 +225,26 @@ export function createItemService({ store, access, now, changeScope, storeScope 
         exact(args, []);
         return { perspectives: await store.perspectives() };
       }
+      case 'list_item_tags': {
+        exact(args, []);
+        return store.tags();
+      }
       case 'query_item_perspective': {
-        exact(args, ['id', 'at']);
-        const key = id(args.id);
+        exact(args, ['id', 'query', 'type', 'at']);
+        const saved = Object.hasOwn(args, 'id');
+        if (saved === Object.hasOwn(args, 'query') || (saved && Object.hasOwn(args, 'type')))
+          fail('invalid_input', 'Provide either a saved perspective ID or a temporary query with optional type.');
         const at = args.at === undefined ? now() : instant(args.at);
         if (at === null) fail('invalid_input', 'An evaluation instant is required.');
         const { head, snapshot } = await store.snapshot();
-        const perspective = snapshot.perspectives.find(view => view.definition.id === key);
-        if (!perspective) fail('not_found', 'Perspective does not exist.', 404);
-        return { items: evaluateItemPerspective(snapshot, perspective, at), revision: head.revision, evaluated_at: at };
+        if (saved) {
+          const key = id(args.id);
+          const perspective = snapshot.perspectives.find(view => view.definition.id === key);
+          if (!perspective) fail('not_found', 'Perspective does not exist.', 404);
+          return { items: evaluateItemPerspective(snapshot, perspective, at), revision: head.revision, evaluated_at: at };
+        }
+        const type = args.type == null ? null : itemType(args.type);
+        return { items: evaluateItemView(snapshot, args.query, type, at), revision: head.revision, evaluated_at: at };
       }
       case 'apply_item_change':
       case 'undo_item_change': return write(name, args);

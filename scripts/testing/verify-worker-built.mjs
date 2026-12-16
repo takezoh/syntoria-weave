@@ -278,9 +278,9 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   const deep = await seed('capacity', deepRows);
   const tooMany = await put(deep, key(3000), 0, { kind: 'put_item', id: key(2001), title: 'Too many' });
   assert.equal(tooMany.error.code, 'state_too_large');
-  assert.equal((await put(deep, key(3001), 0, root(1984))).error.code, 'change_too_large');
-  const cascade = await measure(1, () => put(deep, key(3002), 0, root(1985)));
-  assert.equal(cascade.value.changes.length, 16);
+  assert.equal((await put(deep, key(3001), 0, root(1968))).error.code, 'change_too_large');
+  const cascade = await measure(1, () => put(deep, key(3002), 0, root(1969)));
+  assert.equal(cascade.value.changes.length, 32);
   assert.equal((await put(deep, key(3003), 1, { kind: 'put_perspective', id: key(4000), name: 'All' })).revision, 2);
   const query = () => rpc(...deep, 'query_item_perspective', { id: key(4000), at });
   assert.equal((await query()).items.length, 2_000);
@@ -322,6 +322,6 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.equal((await rpc(boundWorker, largeNoteJwt[1], 'list_items', {})).items[0].notes, largeNote);
 
   t.diagnostic(JSON.stringify({ elapsed_ms: {
-    cascade_16_at_2000: cascade.durations, warmed_query_2000: projection.durations, receipt_1000000: atLimit.durations,
-  }, persisted_items: 2_000, initial_item_bytes: byteCount(deepRows), cascade: 16, receipt_bytes: 1_000_000 }));
+    cascade_32_at_2000: cascade.durations, warmed_query_2000: projection.durations, receipt_1000000: atLimit.durations,
+  }, persisted_items: 2_000, initial_item_bytes: byteCount(deepRows), cascade: 32, receipt_bytes: 1_000_000 }));
 });

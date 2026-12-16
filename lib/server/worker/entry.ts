@@ -1,6 +1,6 @@
 import type { JWTVerifyGetKey } from 'jose';
 import { bindItemStore, readItemCredential } from '../../adapters/d1/item-store';
-import { createItemService, itemWriteTools } from '../../application/item-service';
+import { createItemService, itemPreviewTool, itemWriteTools } from '../../application/item-service';
 import { ActionError, exact, fail, object } from '../../domain/values';
 import { encodeChangeCursor } from '../../data/model/cursor-token';
 import { requireApprovedOrigin, readGuardedJson } from '../../http/request-guard';
@@ -80,7 +80,12 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
         const invoke = createItemService({ store, access, now, changeScope, storeScope });
         if (mcp) {
           if (request.method !== 'POST') return json({ error: { code: 'method_not_allowed' } }, 405, { allow: 'POST' });
-          const reply = await dispatchItemMcp(await readGuardedJson(request, { allowedOrigins: [allowed] }), invoke, credential.canWrite, {
+          const requestBody = await readGuardedJson(request, { allowedOrigins: [allowed] });
+          let preview = false;
+          const reply = await dispatchItemMcp(requestBody, (name, args) => {
+            preview = name === itemPreviewTool;
+            return invoke(name, args);
+          }, credential.canWrite, {
             protocolVersion: request.headers.get('mcp-protocol-version')?.trim(),
             method: request.headers.get('mcp-method')?.trim(),
             name: request.headers.get('mcp-name')?.trim(),
@@ -99,7 +104,7 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
             return new Response(stream, { headers: { ...privateHeaders, 'cache-control': 'private, no-store, no-transform',
               'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' } });
           }
-          if (reply.status === 200) recoverEvents();
+          if (reply.status === 200 && !preview) recoverEvents();
           return reply.body === null ? new Response(null, { status: reply.status, headers: privateHeaders }) : json(reply.body, reply.status);
         }
         if (url.pathname === '/api/session' && request.method === 'GET') {
@@ -115,7 +120,7 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
           if (typeof body.name !== 'string') fail('invalid_input', 'Tool name is required.');
           if (itemWriteTools.some(tool => tool === body.name)) await requireCsrf(request, allowed, identity.assertion);
           const result = await invoke(body.name, body.arguments);
-          recoverEvents();
+          if (body.name !== itemPreviewTool) recoverEvents();
           return json(result);
         }
         if (url.pathname.startsWith('/api/') || !['GET', 'HEAD'].includes(request.method))

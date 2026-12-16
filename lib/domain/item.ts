@@ -7,7 +7,7 @@ import {
   exact, fail, id, instant, object, zone,
 } from './values';
 import {
-  evaluatePerspectiveQuery, indexTags, normalizePerspectiveQuery, queryFromFilter, validatePerspectiveQueryReferences,
+  evaluatePerspectiveQuery, indexTags, normalizePerspectiveQuery, perspectiveReferenceIds, queryFromFilter, validatePerspectiveQueryReferences,
 } from './query';
 import { itemViewRank, orderItemsForView } from './order';
 
@@ -256,7 +256,17 @@ const keyOf = {
   perspectives: (row: ItemPerspective) => row.definition.id,
 };
 
-function validateChanges(snapshot: ItemSnapshot, changes: readonly ItemDelta[]) {
+export function itemDeltaKey(delta: ItemDelta): string {
+  switch (delta.table) {
+    case 'items': return keyOf.items((delta.after ?? delta.before)!);
+    case 'posts': return keyOf.posts((delta.after ?? delta.before)!);
+    case 'tags': return keyOf.tags((delta.after ?? delta.before)!);
+    case 'assignments': return keyOf.assignments((delta.after ?? delta.before)!);
+    case 'perspectives': return keyOf.perspectives((delta.after ?? delta.before)!);
+  }
+}
+
+function applyChanges(snapshot: ItemSnapshot, changes: readonly ItemDelta[]): ItemSnapshot {
   const itemChanges = new Map(changes.flatMap(change => change.table === 'items'
     ? [[(change.after ?? change.before)!.id, change.after] as const] : []));
   const updatedItems = snapshot.items.flatMap(row => itemChanges.has(row.id) ? itemChanges.get(row.id) ?? [] : row);
@@ -269,7 +279,11 @@ function validateChanges(snapshot: ItemSnapshot, changes: readonly ItemDelta[]) 
     if (change.table === 'perspectives') return { ...state, perspectives: mutate(state.perspectives, change, keyOf.perspectives) };
     return state;
   }, snapshot);
-  validateItemSnapshot({ ...other, items: updatedItems });
+  return { ...other, items: updatedItems };
+}
+
+function validateChanges(snapshot: ItemSnapshot, changes: readonly ItemDelta[]) {
+  validateItemSnapshot(applyChanges(snapshot, changes));
   return changes;
 }
 
@@ -281,8 +295,43 @@ export function planItemChange(snapshot: ItemSnapshot, value: unknown, context: 
     case 'put_tag': return validateChanges(snapshot, putTag(snapshot, input, context));
     case 'set_item_tag': return setTag(snapshot, input, context);
     case 'put_perspective': return validateChanges(snapshot, putPerspective(snapshot, input, context));
+    case 'remove_tag': {
+      exact(input, ['kind', 'id']);
+      const key = id(input.id);
+      const before = snapshot.tags.find(tag => tag.id === key);
+      if (!before) fail('not_found', 'Tag does not exist.', 404);
+      if (snapshot.tags.some(tag => tag.parent_id === key) || snapshot.assignments.some(row => row.tag_id === key)
+          || snapshot.perspectives.some(view => perspectiveReferenceIds(perspectiveQuery(view.definition)).tag_ids.includes(key)))
+        fail('tag_in_use', 'Remove the Tag from child Tags, Item assignments and saved Views first.', 409);
+      return [{ table: 'tags', before, after: null }];
+    }
+    case 'remove_perspective': {
+      exact(input, ['kind', 'id']);
+      const key = id(input.id);
+      const before = snapshot.perspectives.find(row => row.definition.id === key);
+      if (!before) fail('not_found', 'Perspective does not exist.', 404);
+      return [{ table: 'perspectives', before, after: null }];
+    }
     default: return fail('invalid_input', 'Unknown Item operation.');
   }
+}
+
+export function planItemChanges(snapshot: ItemSnapshot, inputs: readonly unknown[], context: ItemTransitionContext): readonly ItemDelta[] {
+  if (inputs.length === 1) return planItemChange(snapshot, inputs[0], context);
+  let current = snapshot;
+  const changes: ItemDelta[] = [];
+  const touched = new Set<string>();
+  for (const input of inputs) {
+    const step = planItemChange(current, input, context);
+    for (const delta of step) {
+      const key = delta.table + ':' + itemDeltaKey(delta);
+      if (touched.has(key)) fail('invalid_input', 'A batch can change each record only once.');
+      touched.add(key);
+      changes.push(delta);
+    }
+    current = applyChanges(current, step);
+  }
+  return changes;
 }
 
 function undoRecord<T>(
@@ -297,7 +346,7 @@ function undoRecord<T>(
 
 export function planItemUndo(snapshot: ItemSnapshot, original: readonly ItemDelta[], context: ItemTransitionContext): readonly ItemDelta[] {
   const stamp = { revision: context.revision, updated_at: context.now };
-  const changes = original.map((change): ItemDelta => {
+  const changes = [...original].reverse().map((change): ItemDelta => {
     switch (change.table) {
       case 'items': return { table: 'items', ...undoRecord(snapshot.items, change, keyOf.items, row => ({
         ...row, ...stamp, provenance: { ...row.provenance, updated_by: context.actor },
@@ -314,6 +363,10 @@ export function planItemUndo(snapshot: ItemSnapshot, original: readonly ItemDelt
 }
 
 export function evaluateItemPerspective(snapshot: ItemSnapshot, perspective: ItemPerspective, now: string) {
+  return evaluateItemView(snapshot, perspectiveQuery(perspective.definition), perspective.type, now);
+}
+
+export function evaluateItemView(snapshot: ItemSnapshot, query: unknown, type: ItemType | null, now: string) {
   const byId = new Map(snapshot.items.map(row => [row.id, row]));
   const deferred = new Map<string, boolean>();
   function isDeferred(item: Item) {
@@ -330,8 +383,8 @@ export function evaluateItemPerspective(snapshot: ItemSnapshot, perspective: Ite
     }
     return hidden;
   }
-  const rows = orderItemsForView(snapshot.items).filter(row => perspective.type === null || row.type === perspective.type)
+  const rows = orderItemsForView(snapshot.items).filter(row => type === null || row.type === type)
     .map(row => ({ ...row, is_deferred: isDeferred(row) }));
   const refs = { memberships: snapshot.items, tags: snapshot.tags, tagsByItem: indexTags(snapshot.assignments, row => row.item_id) };
-  return evaluatePerspectiveQuery(refs, rows, perspectiveQuery(perspective.definition), itemViewRank);
+  return evaluatePerspectiveQuery(refs, rows, query, itemViewRank);
 }

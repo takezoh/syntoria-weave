@@ -107,6 +107,37 @@ test('the Worker shares Item writes across web and MCP with replay, stale reject
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM item_outbox').get().count, 1);
 });
 
+test('Item preview requires write capability and neither HTTP nor MCP preview recovers a pending outbox', async t => {
+  const { sqlite, env, rpc, request, browser, mcp, bot } = await fixture(t);
+  const sent = [];
+  const background = [];
+  env.ITEM_QUEUE = { async send(message) { sent.push(message.revision); } };
+  const context = { waitUntil(promise) { background.push(promise); } };
+  const args = { schemaVersion: 2, expected_revision: 1, change: { kind: 'put_item', id: item, status: 'completed' } };
+  await rpc('apply_item_change', { ...args, expected_revision: 0, operation_id: operation,
+    change: { kind: 'put_item', id: item, title: 'Pending event' },
+  });
+  const web = await request('/api/items', { context, headers: { 'cf-access-jwt-assertion': browser },
+    body: { name: 'preview_item_change', arguments: args },
+  });
+  function call(jwt, method, params) {
+    return request('/mcp', { context, headers: { authorization: 'Bearer ' + jwt }, body: { jsonrpc: '2.0', method, id: 1, params } });
+  }
+  const reply = await call(mcp, 'tools/call', { name: 'preview_item_change', arguments: args });
+  assert.equal(web.status, 200);
+  assert.deepEqual((await reply.json()).result.structuredContent.changes.map(row => row.after.status), ['completed']);
+  assert.equal((await web.json()).changes[0].after.status, 'completed');
+  const denied = await call(bot, 'tools/call', { name: 'preview_item_change', arguments: args });
+  assert.equal((await denied.json()).result.structuredContent.error.code, 'insufficient_scope');
+  assert.deepEqual(background, []);
+  assert.equal(sqlite.prepare('SELECT revision FROM item_head').get().revision, 1);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM operation_receipts').get().count, 1);
+  assert.equal(sqlite.prepare('SELECT enqueued_at FROM item_outbox').get().enqueued_at, null);
+  const botTools = await call(bot, 'tools/list', {});
+  assert.ok(!(await botTools.json()).result.tools.some(tool => tool.name === 'preview_item_change'));
+  await Promise.all(background);
+  assert.deepEqual(sent, [1]);
+});
 
 test('Undo rejects both a dependent post and a dependent reply before any storage writes', async t => {
   const { sqlite, rpc } = await fixture(t);

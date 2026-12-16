@@ -1,4 +1,4 @@
-import { itemDeltaKey } from '../../lib/data/model/item-history.ts';
+import { itemDeltaKey } from '../../lib/domain/item.ts';
 import { fail } from '../../lib/domain/values.ts';
 
 export function createFakeItemStore() {
@@ -29,11 +29,17 @@ export function createFakeItemStore() {
         .sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit);
     },
     async perspectives() { return snapshot.perspectives; },
-    async snapshot(postItem, undoTarget) {
+    async tags() {
+      const tags = [...snapshot.tags].sort((a, b) => a.id.localeCompare(b.id));
+      const assignments = [...snapshot.assignments].sort((a, b) =>
+        a.item_id.localeCompare(b.item_id) || a.tag_id.localeCompare(b.tag_id));
+      return { revision: head.revision, tags, assignments };
+    },
+    async snapshot(postItems = [], undoTarget) {
       const target = undoTarget?.operation_id;
       return {
         head: { ...head },
-        snapshot: { ...snapshot, posts: snapshot.posts.filter(post => post.item_id === postItem) },
+        snapshot: { ...snapshot, posts: snapshot.posts.filter(post => postItems.includes(post.item_id)) },
         targetVersions: [...versions].filter(([, revision]) => revision === undoTarget?.revision).map(([key]) => key),
         alreadyUndone: target !== undefined && [...receipts.values()].some(({ receipt }) =>
           receipt.undo_of === target),

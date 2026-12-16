@@ -1,7 +1,7 @@
 import type {
   ItemAccess, ItemCommit, ItemHead, StoredItemReceipt, ItemStore,
 } from '../../application/item-ports';
-import { itemDeltaKey } from '../../data/model/item-history';
+import { itemDeltaKey } from '../../domain/item';
 import type { Item, ItemDelta, ItemPerspective, ItemReceipt, ItemTagAssignment, ItemThreadPost, Tag } from '../../data/types';
 import { MAX_ITEM_COLLECTION_BYTES, MAX_ITEM_ROWS } from '../../domain/item-budget';
 import { fail } from '../../domain/values';
@@ -61,11 +61,11 @@ function snapshotBodies<T>(rows: readonly unknown[]): T[] {
 }
 
 function boundedBodies(session: D1DatabaseSession, table: 'items' | 'thread_posts' | 'tags' | 'perspectives',
-  user: string, postItem?: string) {
-  const where = table === 'thread_posts' ? 'user_id=? AND item_id=?' : 'user_id=?';
+  user: string, postItems: readonly string[] = []) {
+  const where = table === 'thread_posts' ? 'user_id=? AND item_id IN (SELECT value FROM json_each(?))' : 'user_id=?';
   return session.prepare(`SELECT CASE WHEN SUM(length(CAST(body AS BLOB))) OVER () <= ? THEN body END AS body
     FROM (SELECT id,body FROM ${table} WHERE ${where} ORDER BY id LIMIT ?) ORDER BY id`)
-    .bind(MAX_ITEM_COLLECTION_BYTES, user, ...(table === 'thread_posts' ? [postItem ?? ''] : []), MAX_ITEM_ROWS + 1);
+    .bind(MAX_ITEM_COLLECTION_BYTES, user, ...(table === 'thread_posts' ? [JSON.stringify(postItems)] : []), MAX_ITEM_ROWS + 1);
 }
 
 function itemStatement(db: D1DatabaseSession, user: string, change: ItemDelta): D1PreparedStatement {
@@ -119,6 +119,13 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
     FROM item_head h LEFT JOIN migration_fences f USING (user_id,epoch) WHERE h.user_id=?`).bind(user);
   const perspectiveStatement = (session: D1DatabaseSession) =>
     boundedBodies(session, 'perspectives', user);
+  const assignmentStatement = (session: D1DatabaseSession) =>
+    session.prepare('SELECT item_id, tag_id, revision FROM tag_assignments WHERE user_id=? ORDER BY item_id, tag_id LIMIT ?')
+      .bind(user, MAX_ITEM_ROWS + 1);
+  function checkedAssignments(rows: readonly unknown[]) {
+    if (rows.length > MAX_ITEM_ROWS) fail('state_too_large', 'Too many tag assignments to validate the graph.', 503);
+    return (rows as ItemTagAssignment[]).map(row => ({ ...row }));
+  }
 
   async function scopedRead<T = Record<string, unknown>>(session: D1DatabaseSession, statements: D1PreparedStatement[]) {
     const gate = session.prepare(`SELECT 1 AS allowed FROM item_credentials
@@ -169,28 +176,34 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       const [rows] = await scopedRead(session, [perspectiveStatement(session)]);
       return snapshotBodies<ItemPerspective>(rows);
     },
-    async snapshot(postItem, undoTarget) {
+    async tags() {
+      const session = primary();
+      const [head, tags, links] = await scopedRead(session, [
+        headStatement(session), boundedBodies(session, 'tags', user), assignmentStatement(session),
+      ]);
+      return { revision: requiredHead(head).revision, tags: snapshotBodies<Tag>(tags), assignments: checkedAssignments(links) };
+    },
+    async snapshot(postItems, undoTarget) {
       const session = primary();
       const [head, items, posts, tags, assignments, perspectives, versions, undone] = await scopedRead(session, [
         headStatement(session),
         boundedBodies(session, 'items', user),
-        boundedBodies(session, 'thread_posts', user, postItem),
+        boundedBodies(session, 'thread_posts', user, postItems),
         boundedBodies(session, 'tags', user),
-        session.prepare('SELECT item_id, tag_id, revision FROM tag_assignments WHERE user_id=? ORDER BY item_id, tag_id LIMIT ?').bind(user, MAX_ITEM_ROWS + 1),
+        assignmentStatement(session),
         perspectiveStatement(session),
         session.prepare('SELECT entity, entity_key FROM item_versions WHERE user_id=? AND revision=?')
           .bind(user, undoTarget?.revision ?? 0),
         session.prepare('SELECT 1 FROM operation_receipts WHERE user_id=? AND undo_of=?')
           .bind(user, undoTarget?.operation_id ?? ''),
       ]);
-      if (assignments.length > MAX_ITEM_ROWS) fail('state_too_large', 'Too many tag assignments to validate the graph.', 503);
       return {
         head: requiredHead(head),
         snapshot: {
           items: snapshotBodies<Item>(items),
           posts: snapshotBodies<ItemThreadPost>(posts),
           tags: snapshotBodies<Tag>(tags),
-          assignments: assignments as ItemTagAssignment[],
+          assignments: checkedAssignments(assignments),
           perspectives: snapshotBodies<ItemPerspective>(perspectives),
         },
         targetVersions: versions.map(row => row.entity + ':' + row.entity_key),
@@ -245,10 +258,11 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       const changes = receipt.changes;
       const writes = changes.map(change => itemStatement(session, user, change));
       if (changes.length) {
-        const placeholders = changes.map(() => '(?,?,?,?)').join(',');
-        writes.push(session.prepare(`INSERT INTO item_versions (user_id,entity,entity_key,revision) VALUES ${placeholders}
+        const keys = changes.map(change => [change.table, itemDeltaKey(change)]);
+        writes.push(session.prepare(`INSERT INTO item_versions (user_id,entity,entity_key,revision)
+          SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),? FROM json_each(?) WHERE true
           ON CONFLICT(user_id,entity,entity_key) DO UPDATE SET revision=excluded.revision`)
-          .bind(...changes.flatMap(change => [user, change.table, itemDeltaKey(change), revision])));
+          .bind(user, revision, JSON.stringify(keys)));
       }
       await session.batch([
         guard, ...writes,

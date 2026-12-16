@@ -3,7 +3,7 @@ import { fail } from './values';
 
 export const MAX_ITEM_ROWS = 2_000;
 export const MAX_ITEM_COLLECTION_BYTES = 4_000_000;
-export const MAX_ITEM_CHANGES = 16;
+export const MAX_ITEM_CHANGES = 32;
 export const MAX_ITEM_RECEIPT_BYTES = 1_000_000;
 
 const encoder = new TextEncoder();

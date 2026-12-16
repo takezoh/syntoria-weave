@@ -121,6 +121,99 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
       { code: 'revision_conflict' });
   });
 
+  test(adapter + ' previews, applies and undoes one atomic completion of a parent and 16 children', async t => {
+    const { invoke, write, undo, events } = fixture(t, create);
+    await write(100, 0, { kind: 'put_item', id: key(1), title: 'Parent' });
+    for (let child = 2; child <= 17; child++) {
+      await write(100 + child, child - 1, { kind: 'put_item', id: key(child), title: 'Child', parent_id: key(1) });
+    }
+    const operation = { kind: 'put_item', id: key(1), status: 'completed' };
+    const before = await invoke('list_items', {});
+    const preview = await invoke('preview_item_change', { schemaVersion: 2, expected_revision: before.revision, change: operation });
+    assert.equal(preview.revision, 17);
+    assert.equal(preview.changes.length, 17);
+    assert.ok(preview.changes.every(row => row.after.status === 'completed'));
+    assert.deepEqual(await invoke('list_items', {}), before);
+    assert.equal(events().length, 17);
+    const result = await write(200, before.revision, operation);
+    assert.deepEqual(result.changes, preview.changes);
+    assert.equal(events().length, 18);
+    await undo(201, result.revision, 200);
+    assert.ok((await invoke('list_items', {})).items.every(row => row.status === 'active'));
+  });
+
+  test(adapter + ' previews an ordered batch and reads tags and an ad hoc View at the committed revision', async t => {
+    const { invoke, events, undo } = fixture(t, create);
+    const view = { where: { field: 'tag_id', op: 'eq', value: key(3) } };
+    const changes = [
+      { kind: 'put_item', id: key(1), type: 'project', title: 'Area' },
+      { kind: 'put_item', id: key(2), title: 'Child', parent_id: key(1), project_id: key(1) },
+      { kind: 'put_tag', id: key(3), name: 'Context' },
+      { kind: 'set_item_tag', item_id: key(2), tag_id: key(3), assigned: true },
+      { kind: 'put_perspective', id: key(4), name: 'Tagged', query: view },
+      { kind: 'post_thread', id: key(5), item_id: key(2), text: 'First post' },
+      { kind: 'post_thread', id: key(6), item_id: key(1), text: 'A separate Thread' },
+    ];
+    const args = { schemaVersion: 2, expected_revision: 0, changes };
+    const preview = await invoke('preview_item_change', args);
+    assert.deepEqual(events(), []);
+    assert.equal((await invoke('list_items', {})).revision, 0);
+    assert.deepEqual(await invoke('get_item_operation', { operation_id: key(200) }), { status: 'unknown' });
+    await assert.rejects(invoke('apply_item_change', { ...args, operation_id: key(200),
+      changes: [...changes, { kind: 'post_thread', id: key(7), item_id: key(9), text: 'Missing item' }],
+    }), { code: 'not_found' });
+    assert.deepEqual(events(), []);
+    assert.deepEqual((await invoke('list_items', {})).items, []);
+    const committed = await invoke('apply_item_change', { ...args, operation_id: key(200) });
+    assert.deepEqual(committed.changes, preview.changes);
+    assert.deepEqual(await invoke('apply_item_change', { ...args, operation_id: key(200) }), committed);
+    await assert.rejects(invoke('preview_item_change', args), { code: 'revision_conflict' });
+    const catalog = await invoke('list_item_tags', {});
+    assert.equal(catalog.revision, 1);
+    assert.deepEqual(catalog.tags.map(tag => tag.id), [key(3)]);
+    assert.deepEqual(catalog.assignments, [{ item_id: key(2), tag_id: key(3), revision: 1 }]);
+    const matches = await invoke('query_item_perspective', { type: 'action', query: view });
+    assert.deepEqual(matches.items.map(row => row.id), [key(2)]);
+    assert.deepEqual(matches, await invoke('query_item_perspective', { id: key(4) }));
+    assert.deepEqual((await invoke('query_item_perspective', { query: {
+      where: { not: view.where }, order_by: [{ field: 'title', direction: 'desc' }],
+    } })).items.map(row => row.id), [key(1)]);
+    assert.deepEqual((await invoke('list_item_thread', { item_id: key(2) })).posts.map(row => row.id), [key(5)]);
+    assert.deepEqual((await invoke('list_item_thread', { item_id: key(1) })).posts.map(row => row.id), [key(6)]);
+    await undo(201, 1, 200);
+    assert.deepEqual((await invoke('list_items', {})).items, []);
+    assert.deepEqual((await invoke('list_item_tags', {})).tags, []);
+    assert.deepEqual(events(), [1, 2]);
+  });
+
+  test(adapter + ' refuses to remove referenced tags and undoes a deletion and name reuse together', async t => {
+    const { invoke, write, undo, events } = fixture(t, create);
+    const old = key(5);
+    const replacement = key(7);
+    const view = key(6);
+    await write(100, 0, { kind: 'put_tag', id: old, name: 'Context' });
+    await write(101, 1, { kind: 'put_perspective', id: view, name: 'Tagged',
+      query: { where: { field: 'tag_id', op: 'eq', value: old } },
+    });
+    const args = { schemaVersion: 2, expected_revision: 2, operation_id: key(102) };
+    const remove = { kind: 'remove_tag', id: old };
+    await assert.rejects(write(102, 2, remove), { code: 'tag_in_use' });
+    await assert.rejects(invoke('apply_item_change', { ...args, changes: [
+      { kind: 'put_tag', id: old, description: 'First edit' },
+      { kind: 'put_tag', id: old, description: 'Second edit' },
+    ] }), { code: 'invalid_input' });
+    assert.deepEqual(events(), [1, 2]);
+    await invoke('apply_item_change', { ...args, changes: [
+      { kind: 'remove_perspective', id: view }, remove, { kind: 'put_tag', id: replacement, name: 'Context' },
+    ] });
+    assert.deepEqual((await invoke('list_item_tags', {})).tags.map(row => row.id), [replacement]);
+    assert.deepEqual((await invoke('list_item_perspectives', {})).perspectives, []);
+    await undo(103, 3, 102);
+    assert.deepEqual((await invoke('list_item_tags', {})).tags.map(row => row.id), [old]);
+    assert.deepEqual((await invoke('list_item_perspectives', {})).perspectives.map(row => row.definition.id), [view]);
+    assert.deepEqual(events(), [1, 2, 3, 4]);
+  });
+
   test(adapter + ' rejects invalid input and stale revision without writes, and picks one concurrent winner', async t => {
     const { invoke, write, events } = fixture(t, create);
     const change = { kind: 'put_item', id: key(1), title: 'Candidate' };
