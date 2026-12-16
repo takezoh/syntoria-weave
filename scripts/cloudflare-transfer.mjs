@@ -391,24 +391,161 @@ export function compareRecovery({ backup, credential_ledger, observed_head }, re
   };
 }
 
+const D1_TRANSFER_BATCH_BYTES = 768_000;
+
+function transferRowBytes(row) {
+  // Include request framing and SQL overhead in the estimate for bound values.
+  return Buffer.byteLength(JSON.stringify(row)) + 128;
+}
+
+function* transferChunks(rows, maxRows = Infinity) {
+  let chunk = [], bytes = 0;
+  for (const row of rows) {
+    const width = transferRowBytes(row);
+    if (chunk.length && (chunk.length === maxRows || bytes + width > D1_TRANSFER_BATCH_BYTES)) {
+      yield { rows: chunk, bytes };
+      chunk = [];
+      bytes = 0;
+    }
+    chunk.push(row);
+    bytes += width;
+  }
+  if (chunk.length) yield { rows: chunk, bytes };
+}
+
+function boundInsert(session, table, columns, rows) {
+  const bindings = rows.flatMap(row => columns.map(column => row[column]));
+  const values = '(' + columns.map(() => '?').join(',') + ')';
+  return session.prepare('INSERT INTO ' + table + ' (' + columns.join(',') + ') VALUES '
+    + rows.map(() => values).join(',')).bind(...bindings);
+}
+
+function orderD1TransferRows(table, rows) {
+  let key, parents;
+  switch (table) {
+    case 'items':
+      key = row => row.id;
+      parents = row => [row.parent_id, row.project_id];
+      break;
+    case 'tags':
+      key = row => row.id;
+      parents = row => [row.parent_id];
+      break;
+    case 'thread_posts':
+      key = row => canonical([row.item_id, row.id]);
+      parents = row => [row.reply_to === null ? null : canonical([row.item_id, row.reply_to])];
+      break;
+    case 'operation_receipts':
+      key = row => row.operation_id;
+      parents = row => [row.undo_of];
+      break;
+    default: return rows;
+  }
+  const dependents = new Map(rows.map(row => [key(row), []]));
+  if (dependents.size !== rows.length) throw new Error('d1_transfer_duplicate_identity');
+  const pending = new Map();
+  const ready = [];
+  for (const row of rows) {
+    const refs = new Set(parents(row).filter(ref => ref !== null));
+    pending.set(key(row), refs.size);
+    if (!refs.size) ready.push(row);
+    for (const ref of refs) {
+      if (!dependents.has(ref)) throw new Error('d1_transfer_missing_parent');
+      dependents.get(ref).push(row);
+    }
+  }
+  for (const row of ready) for (const child of dependents.get(key(row))) {
+    const childKey = key(child);
+    const count = pending.get(childKey) - 1;
+    pending.set(childKey, count);
+    if (count === 0) ready.push(child);
+  }
+  if (ready.length !== rows.length) throw new Error('d1_transfer_dependency_cycle');
+  return ready;
+}
+
+async function verifyD1TransferTable(session, table, columns, rows) {
+  // Rowids follow the insert order in this fresh staging database. The bookmark
+  // carries the session's writes across the successive reads.
+  const read = 'SELECT rowid AS transfer_rowid, ' + columns.join(',') + ' FROM ' + table
+    + ' WHERE rowid>? ORDER BY rowid LIMIT ?';
+  let last = 0;
+  for (const page of transferChunks(rows)) {
+    const [{ results }] = await session.batch([session.prepare(read).bind(last, page.rows.length)]);
+    if (results.length !== page.rows.length) throw new Error('d1_readback_mismatch');
+    for (const [index, { transfer_rowid, ...row }] of results.entries()) {
+      if (!Number.isSafeInteger(transfer_rowid) || transfer_rowid <= last
+        || canonical(row) !== canonical(page.rows[index])) throw new Error('d1_readback_mismatch');
+      last = transfer_rowid;
+    }
+  }
+  const [{ results }] = await session.batch([session.prepare(read).bind(last, 1)]);
+  if (results.length) throw new Error('d1_readback_mismatch');
+}
+
+async function stageD1Backup(session, tables) {
+  const [head] = tables.item_head;
+  const fence = tables.migration_fences.find(row => row.epoch === head.epoch && row.released_at === null
+    && row.evidence_sha256 === null);
+  if (!fence) throw new Error('d1_large_backup_requires_fence');
+  const rows = Object.fromEntries(Object.entries(tables).map(([table, entries]) => [table, orderD1TransferRows(table, entries)]));
+  rows.migration_fences = [fence, ...rows.migration_fences.filter(row => row !== fence)];
+  const credentialBytes = rows.item_credentials.reduce((sum, row) => sum + transferRowBytes(row), 0);
+  if (credentialBytes > D1_TRANSFER_BATCH_BYTES) throw new Error('d1_transfer_credentials_too_large');
+
+  await session.batch([
+    session.prepare(emptyTargetGuard),
+    boundInsert(session, 'item_head', targetTables.item_head, [head]),
+    boundInsert(session, 'migration_fences', targetTables.migration_fences, [fence]),
+  ]);
+  for (const [table, columns] of Object.entries(targetTables)) {
+    if (table === 'item_head' || table === 'item_credentials') continue;
+    const entries = table === 'migration_fences' ? rows[table].slice(1) : rows[table];
+    let statements = [], requestBytes = 0;
+    for (const chunk of transferChunks(entries, Math.floor(100 / columns.length))) {
+      if (statements.length && requestBytes + chunk.bytes > D1_TRANSFER_BATCH_BYTES) {
+        await session.batch(statements);
+        statements = [];
+        requestBytes = 0;
+      }
+      statements.push(boundInsert(session, table, columns, chunk.rows));
+      requestBytes += chunk.bytes;
+    }
+    if (statements.length) await session.batch(statements);
+  }
+  // No application credentials are present while an interrupted import or a
+  // readback mismatch can leave partial business data in this isolated target.
+  for (const [table, columns] of Object.entries(targetTables))
+    await verifyD1TransferTable(session, table, columns, table === 'item_credentials' ? [] : rows[table]);
+  if (rows.item_credentials.length) {
+    const columns = targetTables.item_credentials;
+    const statements = [...transferChunks(rows.item_credentials, Math.floor(100 / columns.length))]
+      .map(chunk => boundInsert(session, 'item_credentials', columns, chunk.rows));
+    const result = await session.batch([...statements,
+      session.prepare('SELECT ' + columns.join(',') + ' FROM item_credentials ORDER BY rowid')]);
+    if (!sameD1TransferRows(result.at(-1).results, rows.item_credentials))
+      throw new Error('d1_readback_mismatch');
+  }
+  return createBackup(Object.fromEntries(Object.entries(rows).map(([table, entries]) => [table, sorted(entries)])));
+}
+
+function sameD1TransferRows(left, right) {
+  return left.length === right.length && left.every((row, index) => canonical(row) === canonical(right[index]));
+}
+
 export async function applyD1Backup(database, backup) {
   const tables = preserveArchivedOperationIds(verifyBackup(backup).tables);
   const session = database.withSession('first-primary');
+  const transferBytes = Object.values(tables).reduce(
+    (total, rows) => total + rows.reduce((sum, row) => sum + transferRowBytes(row), 0), 0);
+  if (transferBytes > D1_TRANSFER_BATCH_BYTES) return stageD1Backup(session, tables);
   const statements = [
     session.prepare('PRAGMA defer_foreign_keys=ON'),
     session.prepare(emptyTargetGuard),
   ];
-  for (const [table, columns] of Object.entries(targetTables)) {
-    const width = Math.floor(100 / columns.length);
-    for (let start = 0; start < tables[table].length; start += width) {
-      const rows = tables[table].slice(start, start + width);
-      if (!rows.every(row => exactKeys(row, columns))) throw new Error('target_shape_mismatch');
-      const bindings = rows.flatMap(row => columns.map(column => row[column]));
-      const values = '(' + columns.map(() => '?').join(',') + ')';
-      statements.push(session.prepare('INSERT INTO ' + table + ' (' + columns.join(',') + ') VALUES '
-        + rows.map(() => values).join(',')).bind(...bindings));
-    }
-  }
+  for (const [table, columns] of Object.entries(targetTables))
+    for (const chunk of transferChunks(tables[table], Math.floor(100 / columns.length)))
+      statements.push(boundInsert(session, table, columns, chunk.rows));
   await session.batch(statements);
   const readback = await captureD1Backup(database);
   if (canonical(readback.manifest.table_digests) !== canonical(tableDigests(tables)))

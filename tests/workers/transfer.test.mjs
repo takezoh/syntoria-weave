@@ -12,7 +12,8 @@ import { createPostgresActionStore, cursorScope } from '../../lib/adapters/postg
 import { issuePrincipal } from '../../lib/server/node/principal.ts';
 import { actionCall } from '../../lib/application/action-service.ts';
 import { postgresFixture } from '../helpers/postgres.mjs';
-import { convertLegacy, createBackup, d1ImportSql, readTables, restoreBackup } from '../../scripts/cloudflare-transfer.mjs';
+import { sqliteBinding } from '../helpers/item-sqlite.mjs';
+import { applyD1Backup, convertLegacy, createBackup, d1ImportSql, readTables, restoreBackup } from '../../scripts/cloudflare-transfer.mjs';
 
 const execFile = promisify(execFileCallback);
 const at = '2026-12-16T09:00:00.000Z';
@@ -154,4 +155,67 @@ test('D1 upgrade reserves existing archive IDs without replacing imported Undo p
     .map(row => [row.operation_id, row.disposition]), [
     [item, 'archive_only'], [project, 'convertible'], [view, 'collaboration_receipt'],
   ]);
+});
+
+
+test('large bound transfers use separate batches and never authorize a failed staged import', async t => {
+  function fresh() {
+    const database = new DatabaseSync(':memory:');
+    t.after(() => database.close());
+    for (const name of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql'])
+      database.exec(readFileSync(new URL('../../db/d1/migrations/' + name, import.meta.url), 'utf8'));
+    return database;
+  }
+  const source = fresh();
+  const tables = readTables(source);
+  tables.item_head.push({ user_id: user, revision: 0, epoch: 'import' });
+  tables.migration_fences.push({ user_id: user, epoch: 'import', released_at: null, evidence_sha256: null });
+  tables.item_credentials.push({ issuer: 'https://synthetic.example.test', subject: 'user', channel: 'web',
+    actor_id: 'person', actor_kind: 'user', version: 1, enabled: 1, can_write: 1 });
+  for (const [id, parent_id, type] of [[item, project, 'action'], [project, null, 'project']]) {
+    tables.items.push({ user_id: user, id, type, parent_id, project_id: null,
+      status: 'active', title_key: JSON.stringify(type), revision: 0, body: '{}' });
+  }
+  for (const [index, size] of [300_000, 300_000, 900_000].entries())
+    tables.legacy_records.push({ user_id: user, source_table: 'state.actions', source_key: String(index),
+      body: JSON.stringify({ body: '古'.repeat(Math.floor(size / 3)) }) });
+  const backup = createBackup(tables);
+
+  function limited(database, omit = false) {
+    const inner = sqliteBinding(database);
+    return { withSession: () => ({
+      prepare(sql) {
+        return { value: inner.prepare(sql), bytes: Buffer.byteLength(sql), sql,
+          bind(...args) {
+            return { value: inner.prepare(sql).bind(...args), bytes: Buffer.byteLength(JSON.stringify({ sql, args })), sql };
+          } };
+      },
+      async batch(statements) {
+        assert.ok(statements.reduce((n, statement) => n + statement.bytes, 0) < 1_000_000);
+        if (omit && statements.some(statement => statement.sql.includes(' FROM items WHERE rowid>')))
+          return [{ results: [] }];
+        return inner.batch(statements.map(statement => statement.value));
+      },
+    }) };
+  }
+
+  const target = fresh();
+  const races = await Promise.allSettled([applyD1Backup(limited(target), backup), applyD1Backup(limited(target), backup)]);
+  const winners = races.filter(result => result.status === 'fulfilled');
+  assert.equal(winners.length, 1);
+  assert.deepEqual(winners[0].value.manifest.table_digests, backup.manifest.table_digests);
+  assert.deepEqual(target.prepare('PRAGMA foreign_key_check').all(), []);
+
+  const incomplete = fresh();
+  await assert.rejects(applyD1Backup(limited(incomplete, true), backup), /d1_readback_mismatch/);
+  const staged = readTables(incomplete);
+  assert.deepEqual(staged.migration_fences.map(row => ({ ...row })), tables.migration_fences);
+  assert.equal(staged.item_credentials.length, 0);
+  assert.equal(staged.legacy_records.length, 3);
+  await assert.rejects(applyD1Backup(limited(incomplete), backup));
+
+  const unfenced = fresh();
+  await assert.rejects(applyD1Backup(limited(unfenced), createBackup({ ...tables, migration_fences: [] })),
+    /d1_large_backup_requires_fence/);
+  assert.equal(readTables(unfenced).item_head.length, 0);
 });
