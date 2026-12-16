@@ -17,9 +17,14 @@ const fail = code => { throw new Error(code); };
 
 export function validateCutoverPlan(plan) {
   const t = plan?.target, s = plan?.source;
-  if (!t || !s || !text(plan.access_issuer) || !issuer.test(plan.access_issuer) || !text(plan.owner_id) || !uuid.test(plan.epoch) || !/^[a-f0-9]{32}$/u.test(t.account_id)
-    || !uuid.test(t.database_id) || !uuid.test(t.worker_version) || !label.test(t.database_name) || !label.test(t.worker)
-    || !host.test(t.web_host) || !host.test(t.bot_host) || t.web_host === t.bot_host
+  if (!t || !s || !text(plan.access_issuer) || !issuer.test(plan.access_issuer) || !text(plan.owner_id)
+    || !text(plan.owner_email) || !/^[^@\s]+@[^@\s]+$/u.test(plan.owner_email)
+    || !uuid.test(plan.epoch) || !/^[a-f0-9]{32}$/u.test(t.account_id)
+    || !uuid.test(t.database_id) || !label.test(t.database_name)
+    || [t.web, t.bot].some(entry => !entry || !text(entry.worker) || !label.test(entry.worker) || !text(entry.host)
+      || !host.test(entry.host) || !text(entry.old_version) || !uuid.test(entry.old_version) || !text(entry.new_version)
+      || !uuid.test(entry.new_version) || entry.old_version === entry.new_version)
+    || t.web.host === t.bot.host || t.web.worker === t.bot.worker
     || !text(plan.web_audience) || !audience.test(plan.web_audience) || !text(plan.mcp_audience) || !audience.test(plan.mcp_audience)
     || plan.web_audience === plan.mcp_audience || !text(s.host) || !text(s.database) || !Number.isSafeInteger(s.port) || s.port < 1 || s.port > 65535 || !sha.test(s.fence_sha256))
     fail('invalid_cutover_plan');
@@ -120,7 +125,7 @@ export function createCutoverControl({ target, now }) {
 
   return {
     async import(plan, capture, ledger) {
-      await verifyIdentity(plan, 'detached');
+      await verifyIdentity(plan, 'legacy');
       const expected = stagedBackup(plan, capture, ledger);
       const observed = await target.load(plan, expected);
       if (expected.manifest.sha256 !== observed.manifest.sha256) fail('d1_readback_mismatch');
@@ -140,7 +145,7 @@ export function createCutoverControl({ target, now }) {
       const { source_sha256: sourceSha256, target_sha256: targetSha256, findings } = assessment;
       const tables = releaseFences(backup.data.tables, { sourceSha256, targetSha256, findings }, signoff, clock);
       const { released_at, evidence_sha256 } = tables.migration_fences.find(row => row.epoch === plan.epoch);
-      await verifyIdentity(plan, 'attached');
+      await verifyIdentity(plan, 'candidate');
       try {
         return await changeFence(plan, { generation: assessment.generation, revision: assessment.revision,
           released_at: null, credentials: backup.data.tables.item_credentials }, { released_at, evidence_sha256 });

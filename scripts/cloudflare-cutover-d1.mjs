@@ -51,10 +51,41 @@ export function d1CutoverTarget(database, identity) {
   };
 }
 
+function versionBindings(observed, expected) {
+  const bindings = observed?.resources?.bindings;
+  if (observed?.id !== expected || !Array.isArray(bindings)
+    || bindings.some(row => !row || typeof row.type !== 'string' || typeof row.name !== 'string')
+    || new Set(bindings.map(row => row.name)).size !== bindings.length) throw new Error('target_identity_mismatch');
+  return bindings;
+}
+
+function verifyEntranceEvidence(plan, role, phase, { subdomain, domains, routes, candidate, legacy, current }) {
+  const entry = plan.target[role];
+  const bindings = versionBindings(candidate, entry.new_version);
+  const vars = Object.fromEntries(bindings.filter(row => row.type === 'plain_text').map(row => [row.name, row.text]));
+  if (!bindings.some(row => row.name === 'DATA' && row.type === 'd1' && row.id === plan.target.database_id)
+    || (role === 'web' && !bindings.some(row => row.name === 'ASSETS' && row.type === 'assets'))
+    || vars.OWNER_ID !== plan.owner_id || vars.OWNER_EMAIL !== plan.owner_email || vars.ACCESS_ISSUER !== plan.access_issuer
+    || vars.WEB_AUDIENCE !== plan.web_audience || vars.MCP_AUDIENCE !== plan.mcp_audience
+    || vars.APP_ORIGIN !== 'https://' + plan.target.web.host || vars.MCP_ORIGIN !== 'https://' + plan.target.bot.host)
+    throw new Error('target_identity_mismatch');
+  if (phase === 'legacy' && versionBindings(legacy, entry.old_version).some(row => row.type !== 'plain_text' && row.type !== 'assets'))
+    throw new Error('legacy_target_not_isolated');
+  const domain = domains?.[0];
+  if (subdomain?.enabled !== false || subdomain.previews_enabled !== false
+    || !Array.isArray(domains) || domains.length !== 1 || domain?.hostname !== entry.host
+    || domain.service !== entry.worker || domain.environment !== 'production'
+    || domain.enabled === false || domain.previews_enabled === true || !Array.isArray(routes) || routes.length !== 0)
+    throw new Error('target_ingress_mismatch');
+  const deployment = current?.deployments?.[0]?.versions;
+  const servingVersion = phase === 'legacy' ? entry.old_version : entry.new_version;
+  if (!Array.isArray(deployment) || deployment.length !== 1 || deployment[0]?.percentage !== 100
+    || deployment[0].version_id !== servingVersion) throw new Error('target_version_mismatch');
+}
+
 export function cloudflareCutoverTarget(plan, token, send = fetch) {
   const scope = 'https://api.cloudflare.com/client/v4/accounts/' + plan.target.account_id;
   const db = '/d1/database/' + plan.target.database_id;
-  const worker = '/workers/scripts/' + plan.target.worker;
   const deadline = AbortSignal.timeout(300_000);
   async function request(path, body) {
     const response = await send(scope + path, {
@@ -84,32 +115,26 @@ export function cloudflareCutoverTarget(plan, token, send = fetch) {
     },
     batch: statements => query(statements.map(row => row.statement)),
   }) };
-  return d1CutoverTarget(binding, async (_plan, ingress) => {
-    const [database, settings, current] = await Promise.all([
-      request(db), request(worker + '/settings'), request(worker + '/deployments'),
+  async function verifyEntrance(role, phase) {
+    const entry = plan.target[role];
+    const worker = '/workers/scripts/' + entry.worker;
+    const domainRecords = '/workers/domains/records?environment=production&per_page=50&service=' + entry.worker;
+    const routeRecords = '/workers/services/' + entry.worker + '/environments/production/routes';
+    const [subdomain, domains, routes, candidate, legacy] = await Promise.all([
+      request(worker + '/subdomain'), request(domainRecords), request(routeRecords),
+      request(worker + '/versions/' + entry.new_version),
+      phase === 'legacy' ? request(worker + '/versions/' + entry.old_version) : null,
     ]);
-    const deployment = current.deployments?.[0]?.versions;
-    const bindings = settings.bindings ?? [];
-    const vars = Object.fromEntries(bindings.filter(row => row.type === 'plain_text').map(row => [row.name, row.text]));
-    const { web_host, bot_host } = plan.target;
-    if (!Array.isArray(deployment) || deployment.length !== 1 || deployment[0].percentage !== 100
-      || !bindings.some(row => row.name === 'DATA' && row.type === 'd1' && row.id === plan.target.database_id)
-      || vars.OWNER_ID !== plan.owner_id || vars.ACCESS_ISSUER !== plan.access_issuer
-      || vars.WEB_AUDIENCE !== plan.web_audience || vars.MCP_AUDIENCE !== plan.mcp_audience
-      || vars.APP_ORIGIN !== 'https://' + web_host || vars.MCP_ORIGIN !== 'https://' + bot_host)
-      throw new Error('target_identity_mismatch');
-    if (ingress) {
-      const endpoint = worker + '/subdomain';
-      const domainRecords = '/workers/domains/records?environment=production&per_page=50&service=' + plan.target.worker;
-      const routeRecords = '/workers/services/' + plan.target.worker + '/environments/production/routes';
-      const [subdomain, domains, routes] = await Promise.all([request(endpoint), request(domainRecords), request(routeRecords)]);
-      if (subdomain.enabled !== false || subdomain.previews_enabled !== false || !Array.isArray(domains)
-        || !Array.isArray(routes) || routes.length !== 0 || domains.some(row => row.enabled === false || row.previews_enabled === true
-          || row.service !== plan.target.worker || row.environment !== 'production')
-        || canonical(domains.map(row => row.hostname).sort()) !== canonical(ingress === 'attached' ? [web_host, bot_host].sort() : []))
-        throw new Error('target_ingress_mismatch');
+    const current = await request(worker + '/deployments');
+    verifyEntranceEvidence(plan, role, phase, { subdomain, domains, routes, candidate, legacy, current });
+  }
+
+  return d1CutoverTarget(binding, async (_plan, phase) => {
+    const database = await request(db);
+    const identity = { ...plan.target, database_id: database?.uuid ?? database?.id, database_name: database?.name };
+    if (phase && identity.database_id === plan.target.database_id && identity.database_name === plan.target.database_name) {
+      await Promise.all([verifyEntrance('web', phase), verifyEntrance('bot', phase)]);
     }
-    return { account_id: plan.target.account_id, database_id: database.uuid ?? database.id, database_name: database.name,
-      worker: plan.target.worker, worker_version: deployment[0].version_id, web_host, bot_host };
+    return identity;
   });
 }

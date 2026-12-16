@@ -15,8 +15,11 @@ const owner = 'synthetic-owner';
 const fixturePlan = {
   source: { host: '127.0.0.1', port: 5432, database: 'postgres', fence_sha256: 'a'.repeat(64) },
   target: { account_id: 'b'.repeat(32), database_id: '11111111-1111-4111-8111-111111111111',
-    database_name: 'synthetic-d1', worker: 'synthetic-worker', worker_version: '22222222-2222-4222-8222-222222222222', web_host: 'web.example.test', bot_host: 'bot.example.test' },
-  owner_id: owner, epoch: '33333333-3333-4333-8333-333333333333', access_issuer: 'https://access.example.test', web_audience: 'web', mcp_audience: 'mcp',
+    database_name: 'synthetic-d1',
+    web: { worker: 'synthetic-web', host: 'web.example.test', old_version: '11111111-1111-4111-8111-111111111111', new_version: '22222222-2222-4222-8222-222222222222' },
+    bot: { worker: 'synthetic-bot', host: 'bot.example.test', old_version: '11111111-1111-4111-8111-111111111111', new_version: '33333333-3333-4333-8333-333333333333' },
+  },
+  owner_id: owner, owner_email: 'owner@example.test', epoch: '33333333-3333-4333-8333-333333333333', access_issuer: 'https://access.example.test', web_audience: 'web', mcp_audience: 'mcp',
 };
 
 test('source DSN is pinned to the approved host, port and database and requires TLS binding', () => {

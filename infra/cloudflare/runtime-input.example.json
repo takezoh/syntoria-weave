@@ -1,5 +1,6 @@
 {
-  "name": "action-tools",
+  "webName": "example-items-web",
+  "botName": "example-items-bot",
   "appOrigin": "https://items.example.com",
   "mcpOrigin": "https://items-mcp.example.com",
   "accessIssuer": "https://access.example.com",
@@ -9,7 +10,5 @@
   "ownerId": "example-owner",
   "ownerEmail": "owner@example.com",
   "databaseName": "action-tools",
-  "databaseId": "00000000-0000-0000-0000-000000000000",
-  "queue": "item-changes",
-  "deadLetterQueue": "item-changes-dead"
+  "databaseId": "00000000-0000-0000-0000-000000000000"
 }

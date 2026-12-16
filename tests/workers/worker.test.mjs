@@ -278,8 +278,9 @@ test('the outbox retries enqueue, and Queue redelivery uses a stable signed even
   assert.equal(sent.length, 2);
 });
 
-test('a read-only Bot reloads a saved cursor, applies feed changes, and resnapshots after restoration', async t => {
+test('without a Queue, the read-only Bot syncs its snapshot and feed and resnapshots after restoration', async t => {
   const { sqlite, mcp, bot, rpc, worker, env } = await fixture(t);
+  assert.equal(env.ITEM_QUEUE, undefined);
   const send = async (url, options) => worker.fetch(new Request(url, options), env);
   const write = createMcpItemReader(origin + '/mcp', mcp, send);
   const read = createMcpItemReader(origin + '/mcp', bot, send);
