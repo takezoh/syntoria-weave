@@ -26,6 +26,24 @@ export function projectLegacyCollaboration(row) {
   };
 }
 
+export function validateOverlappingReceipts(operations, collaborationOperations) {
+  for (const operation of operations) {
+    const history = collaborationOperations.get(operation.operation_id);
+    if (!history) continue;
+    if (Number(operation.revision_after) !== Number(history.revision)
+        || typeof operation.canonical_payload !== 'string' || operation.canonical_payload !== history.canonical_payload
+        || !sameReceiptBody(operation.result, history.result) || !sameReceiptBody(operation.delta, history.delta)) {
+      throw new Error('legacy_receipt_mismatch');
+    }
+  }
+}
+
+function sameReceiptBody(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string') return false;
+  try { return canonical(JSON.parse(left)) === canonical(JSON.parse(right)); }
+  catch { return false; }
+}
+
 export function classifyLegacyUndo(rows, collaborationOperations, snapshot, items, now) {
   const undone = new Set(rows.map(row => row.undo_of).filter(value => value !== null));
   const byItem = new Map(items.map(item => [item.id, item]));

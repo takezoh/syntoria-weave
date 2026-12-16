@@ -33,6 +33,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
     { type: 'ESModule', path: out + 'index.mjs', contents: bundle },
   ];
   const config = unstable_readConfig({ config: 'infra/cloudflare/wrangler.example.jsonc' });
+  assert.deepEqual(config.compatibility_flags, ['global_fetch_strictly_public']);
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, false);
   assert.equal(config.vars.WRITE_MODE, 'blocked');
@@ -40,7 +41,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.equal(config.d1_databases[0].binding, 'DATA');
   assert.equal(config.queues.consumers[0].queue, config.queues.producers[0].queue);
   const common = {
-    compatibilityDate: '2026-12-03', modulesRoot: out, modules,
+    compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags, modulesRoot: out, modules,
     routes: [origin + '/*'],
     d1Databases: { DATA: 'synthetic-item-d1' },
     r2Buckets: { BACKUPS: 'synthetic-item-backups' },

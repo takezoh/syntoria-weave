@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { fail } from '../../domain/values';
 
 export type WorkerIdentity = Readonly<{ issuer: string; subject: string; expires: number; assertion: string }>;
@@ -16,6 +16,18 @@ export function httpsAuthority(value: string) {
   return value;
 }
 
+const servicePrefix = 'access-service:';
+
+function accessSubject(payload: JWTPayload) {
+  if (payload.sub === '' && payload.type === 'app' && typeof payload.common_name === 'string'
+      && /^[a-f0-9]{32}\.access$/u.test(payload.common_name)) {
+    return { subject: servicePrefix + payload.common_name, service: true };
+  }
+  if (typeof payload.sub === 'string' && payload.sub && payload.sub.length <= 512 && !payload.sub.startsWith(servicePrefix))
+    return { subject: payload.sub, service: false };
+  return null;
+}
+
 export function createWorkerAccess(issuer: string, web: string, mcp: string, localKeys?: JWTVerifyGetKey) {
   httpsOrigin(issuer);
   if (!/^[\w-]+$/u.test(web) || !/^[\w-]+$/u.test(mcp) || web === mcp)
@@ -26,7 +38,8 @@ export function createWorkerAccess(issuer: string, web: string, mcp: string, loc
     const bearer = request.headers.get('authorization')?.match(/^Bearer ([^\s,]+)$/iu)?.[1];
     const forwarded = request.headers.get('cf-access-jwt-assertion');
     const jwt = /^[\w-]+\.[\w-]+\.[\w-]+$/u;
-    const assertion = channel === 'web' ? forwarded : bearer && (jwt.test(bearer) ? bearer : forwarded);
+    const direct = channel === 'mcp' && bearer && jwt.test(bearer) ? bearer : null;
+    const assertion = direct ?? forwarded;
     const audience = channel === 'web' ? web : mcp;
     if (!assertion || assertion.length > 16_384 || !jwt.test(assertion))
       return fail('unauthenticated', 'An Access credential is required.', 401);
@@ -35,9 +48,11 @@ export function createWorkerAccess(issuer: string, web: string, mcp: string, loc
         issuer, audience, algorithms: ['RS256'], requiredClaims: ['sub', 'iat', 'exp'],
       });
       const audiences = typeof payload.aud === 'string' ? [payload.aud] : payload.aud;
-      if (!payload.sub || payload.sub.length > 512 || !Number.isSafeInteger(payload.exp)
-          || audiences?.length !== 1) return fail('unauthenticated', 'Invalid Access claims.', 401);
-      return { issuer, subject: payload.sub, expires: payload.exp!, assertion };
+      const identity = accessSubject(payload);
+      if (!identity || !Number.isSafeInteger(payload.exp) || audiences?.length !== 1
+          || (channel === 'mcp' && !bearer && !identity.service))
+        return fail('unauthenticated', 'Invalid Access claims.', 401);
+      return { issuer, subject: identity.subject, expires: payload.exp!, assertion };
     } catch (error) {
       if (error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid || error instanceof errors.JWKInvalid)
         return fail('unavailable', 'Access verification is unavailable.', 503);

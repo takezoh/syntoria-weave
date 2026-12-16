@@ -5,14 +5,23 @@ import { pathToFileURL } from 'node:url';
 
 class RestartSnapshot extends Error {}
 
-export function createMcpItemReader(endpoint, token, send = fetch) {
+export function createMcpItemReader(endpoint, credential, send = fetch) {
   const url = new URL(endpoint);
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/mcp' || !token)
-    throw new Error('An HTTPS /mcp endpoint and credential are required.');
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/mcp')
+    throw new Error('An HTTPS /mcp endpoint is required.');
+  let authentication;
+  if (typeof credential === 'string' && credential) authentication = { authorization: 'Bearer ' + credential };
+  else if (typeof credential?.clientId === 'string' && /^[0-9a-f]{32}\.access$/u.test(credential.clientId)
+      && typeof credential.clientSecret === 'string' && /^[\x21-\x7e]{1,512}$/u.test(credential.clientSecret)) {
+    authentication = {
+      'cf-access-client-id': credential.clientId,
+      'cf-access-client-secret': credential.clientSecret,
+    };
+  } else throw new Error('An Access credential is required.');
   return async (name, args) => {
     const response = await send(url, {
       method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000),
-      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      headers: { ...authentication, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     });
     if (!response.ok) throw new Error('MCP HTTP ' + response.status);
@@ -137,7 +146,11 @@ export async function syncItemBot(store, invoke, endpoint) {
 
 async function run([endpoint, path, ...extra]) {
   if (!endpoint || !path || extra.length) throw new Error('Expected HTTPS MCP endpoint and private SQLite path.');
-  const invoke = createMcpItemReader(endpoint, process.env.WEAVE_ACCESS_TOKEN);
+  const { WEAVE_ACCESS_TOKEN: bearer, WEAVE_ACCESS_SERVICE_CLIENT_ID: clientId,
+    WEAVE_ACCESS_SERVICE_CLIENT_SECRET: clientSecret } = process.env;
+  const service = clientId !== undefined || clientSecret !== undefined;
+  if (bearer !== undefined && service) throw new Error('Configure one Access credential.');
+  const invoke = createMcpItemReader(endpoint, service ? { clientId, clientSecret } : bearer);
   try {
     const file = await open(path, 'wx', 0o600);
     await file.close();

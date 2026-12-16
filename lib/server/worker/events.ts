@@ -56,7 +56,7 @@ async function notify(env: ItemEventEnv, event: ItemEvent, now: () => string, se
       const digest = await crypto.subtle.sign('HMAC', key, encoder.encode(eventId + '.' + timestamp + '.' + body));
       if (!await store.active(event, target)) continue;
       const response = await send(url, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000), body,
+        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10_000), body,
         headers: {
           'content-type': 'application/json', 'webhook-id': eventId, 'webhook-timestamp': String(timestamp),
           'webhook-signature': 'v1,' + base64(new Uint8Array(digest)),

@@ -276,10 +276,14 @@ test('a read-only Bot reloads a saved cursor, applies feed changes, and resnapsh
 
 test('DLQ ingestion, operator redrive, and redelivered messages preserve one logical event', async t => {
   const seen = [];
+  const redirectModes = [];
   const { sqlite, request, mcp, worker, env } = await fixture(t, {
     sendWebhook: async (_url, init) => {
       seen.push(init.headers['webhook-id']);
-      return new Response(null, { status: seen.length === 1 ? 503 : 204 });
+      redirectModes.push(init.redirect);
+      return seen.length === 1
+        ? new Response(null, { status: 302, headers: { location: 'https://unapproved.example.test/' } })
+        : new Response(null, { status: 204 });
     },
   });
   sqlite.exec("INSERT INTO item_subscriptions VALUES ('owner-a','subscription',1,1,0,'receiver')");
@@ -326,9 +330,67 @@ test('DLQ ingestion, operator redrive, and redelivered messages preserve one log
   assert.deepEqual(await consume('items', queue[2]), ['ack']);
   assert.equal(seen.length, 2);
   assert.equal(seen[0], seen[1]);
+  assert.deepEqual(redirectModes, ['manual', 'manual']);
   assert.deepEqual(requestRedrive(sqlite, subject, '2026-12-18T00:00:00Z').requested_at, first.requested_at);
   sqlite.exec("UPDATE user_heads SET epoch='restored' WHERE user_id='owner-a'");
   assert.throws(() => requestRedrive(sqlite, subject, '2026-12-19T00:00:00Z'), /redrive_ineligible/);
   assert.deepEqual(await consume('items', queue[1]), ['ack']);
   assert.equal(seen.length, 2);
+});
+
+test('Access service assertions require their own explicit admission and keep audience and JWT verification', async t => {
+  const { sqlite, request, worker, env } = await fixture(t);
+  const { privateKey, publicKey } = await generateKeyPair('RS256');
+  const server = createItemWorker({ keys: createLocalJWKSet({ keys: [await exportJWK(publicKey)] }) });
+  const name = '0123456789abcdef0123456789abcdef.access';
+  sqlite.exec(`INSERT INTO admissions VALUES
+    ('https://team.example.test', 'access-service:${name}', 'web', 'owner-a', 'service-web', 'user', 1, 1, 0),
+    ('https://team.example.test', 'access-service:${name}', 'mcp', 'owner-b', 'service-bot', 'bot', 1, 1, 0)`);
+  const signed = (claims, sub, aud, expires = '5m') => new SignJWT(claims)
+    .setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer).setSubject(sub)
+    .setAudience(aud).setIssuedAt().setExpirationTime(expires).sign(privateKey);
+  const service = { type: 'app', common_name: name };
+  const web = (token, target = server) => target.fetch(new Request(origin + '/api/session', {
+    headers: { 'cf-access-jwt-assertion': token },
+  }), env);
+  const mcp = (token, authorization) => server.fetch(new Request(origin + '/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': token, ...(authorization ? { authorization } : {}) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_items', arguments: {} } }),
+  }), env);
+  assert.equal((await request('/api/session')).status, 401);
+  const webJwt = await signed(service, '', 'web');
+  const mcpJwt = await signed(service, '', 'mcp');
+  const status = await web(webJwt);
+  assert.equal(status.status, 200);
+  const bot = await mcp(mcpJwt);
+  assert.equal(bot.status, 200);
+  assert.notEqual((await status.json()).account_scope, (await bot.json()).result.structuredContent.account_scope);
+  assert.equal((await web(mcpJwt)).status, 401);
+  assert.equal((await mcp(webJwt)).status, 401);
+  assert.equal((await web(await signed(service, '', ['web', 'mcp']))).status, 401);
+  assert.equal((await web(await signed(service, '', 'web', '-1s'))).status, 401);
+  assert.equal((await web(webJwt, worker)).status, 401);
+  assert.equal((await web(await signed({ ...service, type: 'org' }, '', 'web'))).status, 401);
+  assert.equal((await web(await signed({ ...service, common_name: 'invalid' }, '', 'web'))).status, 401);
+  assert.equal((await web(await signed({ ...service, common_name: 'f'.repeat(32) + '.access' }, '', 'web'))).status, 403);
+  assert.equal((await web(await signed({}, 'access-service:' + name, 'web'))).status, 401);
+  const human = await signed({}, 'alice-mcp', 'mcp');
+  assert.equal((await mcp(human)).status, 401);
+  assert.equal((await mcp(human, 'Bearer managed-oauth-opaque')).status, 200);
+  assert.equal((await mcp(webJwt, 'Bearer ' + human)).status, 200);
+});
+
+test('the Bot uses Cloudflare service credentials without synthesizing a Bearer token', async () => {
+  const headers = {};
+  const clientId = '0123456789abcdef0123456789abcdef.access';
+  const clientSecret = 'synthetic-only';
+  const invoke = createMcpItemReader(origin + '/mcp', { clientId, clientSecret }, async (_url, options) => {
+    const requestHeaders = new Headers(options.headers);
+    for (const name of ['authorization', 'cf-access-client-id', 'cf-access-client-secret']) headers[name] = requestHeaders.get(name);
+    return Response.json({ id: 1, result: { structuredContent: { revision: 0 } } });
+  });
+  assert.deepEqual(await invoke('list_items', {}), { revision: 0 });
+  assert.deepEqual(headers, { authorization: null, 'cf-access-client-id': clientId, 'cf-access-client-secret': clientSecret });
+  assert.throws(() => createMcpItemReader(origin + '/mcp', { clientId, clientSecret: '' }), /credential/);
 });

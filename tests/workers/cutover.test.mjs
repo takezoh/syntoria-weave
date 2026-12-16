@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -38,8 +39,9 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   await invoke('apply_change', {
     schemaVersion: 2, expectedRevision: 1, operationId: edit, kind: 'edit', payload: { id: item, title: 'After edit' },
   });
+  const proposalOp = crypto.randomUUID();
   const proposal = { title: 'Report', instructions: 'Synthetic', scope: 'Draft', outcome: 'Draft', exclusions: '', source: 'Test' };
-  await invoke('propose_collaboration', { schemaVersion: 2, expectedRevision: 2, operationId: crypto.randomUUID(), action_id: item, proposal });
+  await invoke('propose_collaboration', { schemaVersion: 2, expectedRevision: 2, operationId: proposalOp, action_id: item, proposal });
   await pg.admin.query(`INSERT INTO state.mcp_subscriptions (user_id,connection_id,expires_at,resource)
     VALUES ($1,'inactive-connection','2000-01-01T00:00:00Z','action-state://current'), ($1,'inactive-connection','2000-01-01T00:00:00Z','action-state://assigned')`, [user]);
   await pg.admin.query(`INSERT INTO state.webhook_subscriptions
@@ -61,6 +63,17 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   await pg.admin.query("UPDATE state.webhook_deliveries SET state='delivered' WHERE user_id=$1", [user]);
   const source = await capture();
   const stage = stageCutover(source, { epoch: 'import', at });
+  assert(source.transfer.tables['state.operations'].some(row => row.operation_id === proposalOp));
+  assert(source.transfer.tables['state.collaboration_history'].some(row => row.operation_id === proposalOp));
+  for (const [field, different] of Object.entries({
+    revision: '99', canonical_payload: '{"inconsistent":true}', result: '{"inconsistent":true}', delta: '{"inconsistent":true}',
+  })) {
+    const conflictingReceipt = structuredClone(source);
+    const conflictingRow = conflictingReceipt.transfer.tables['state.collaboration_history'].find(row => row.operation_id === proposalOp);
+    conflictingRow[field] = different;
+    conflictingReceipt.manifest.sha256 = createHash('sha256').update(JSON.stringify(conflictingReceipt.transfer)).digest('hex');
+    assert.throws(() => stageCutover(conflictingReceipt, { epoch: 'import', at }), /legacy_receipt_mismatch/, field);
+  }
   assert.equal(stage.findings.length, 0);
   assert.equal(stage.tables.thread_posts.length, 0);
   assert.deepEqual(stage.tables.legacy_collaboration_links.map(row => [row.legacy_item_id, row.blocks_conversion]), [[item, 1]]);

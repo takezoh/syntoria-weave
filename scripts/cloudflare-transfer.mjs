@@ -9,7 +9,7 @@ import { evaluateItemPerspective, validateItemSnapshot } from '../lib/domain/ite
 import { evaluatePerspective, normalizePerspectiveQuery } from '../lib/domain/perspective-query.ts';
 import { queryFromFilter } from '../lib/domain/query.ts';
 
-import { classifyLegacyUndo, legacyActionView, projectLegacyCollaboration } from './cloudflare-legacy-history.mjs';
+import { classifyLegacyUndo, legacyActionView, projectLegacyCollaboration, validateOverlappingReceipts } from './cloudflare-legacy-history.mjs';
 import { assessCutover, releaseFences, stageOperationalInventory, verifyRecovery } from './cloudflare-reconcile.mjs';
 
 const sourceTables = {
@@ -157,7 +157,7 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
       const unique = canonical([user, table, sourceKey]);
       if (sourceKeys.has(unique)) throw new Error('duplicate_source_identity');
       sourceKeys.add(unique);
-      const group = users.get(user) ?? { items: [], tags: [], assignments: [], perspectives: [], posts: [], legacyPerspectives: [], revisions: [], rowRevision: 0, operations: [], collaborationOperations: new Set(), catalog: [] };
+      const group = users.get(user) ?? { items: [], tags: [], assignments: [], perspectives: [], posts: [], legacyPerspectives: [], revisions: [], rowRevision: 0, operations: [], collaborationOperations: new Map(), catalog: [] };
       users.set(user, group);
       tables.legacy_records.push({ user_id: user, source_table: table, source_key: sourceKey, body: canonical(row) });
       if (table === 'state.actions') group.items.push(legacyAction(row));
@@ -189,12 +189,13 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
         kind: row.kind, identity: row.identity, revision: integer(row.revision),
       });
       if (table === 'state.collaborations') tables.legacy_collaboration_links.push(projectLegacyCollaboration(row).link);
-      if (table === 'state.collaboration_history') group.collaborationOperations.add(row.operation_id);
+      if (table === 'state.collaboration_history') group.collaborationOperations.set(row.operation_id, row);
     }
   }
   const evaluatedAt = time(at);
   const projection = [];
   for (const [user, snapshot] of users) {
+    validateOverlappingReceipts(snapshot.operations, snapshot.collaborationOperations);
     if (snapshot.items.length !== new Set(snapshot.items.map(row => row.id)).size)
       throw new Error('action_project_id_collision');
     assertItemCollectionBudget(snapshot);

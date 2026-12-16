@@ -20,6 +20,7 @@ test('the private Worker renderer keeps writes fenced and uses the configured DL
   const path = join(work, '.local/cloudflare/wrangler.jsonc');
   const config = JSON.parse(await readFile(path, 'utf8'));
   assert.equal(config.vars.WRITE_MODE, 'blocked');
+  assert.deepEqual(config.compatibility_flags, ['global_fetch_strictly_public']);
   assert.equal(config.vars.ITEM_DLQ_NAME, config.queues.consumers[0].dead_letter_queue);
   assert.equal(config.queues.consumers.length, 1);
   assert.equal(config.assets.run_worker_first, true);
