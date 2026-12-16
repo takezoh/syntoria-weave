@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url);
 const wrangler = createRequire(require.resolve('wrangler/package.json'));
 const { Miniflare, convertV4MiniflareOptions } = wrangler('miniflare');
 const origin = 'https://items.example.test';
+const botOrigin = 'https://items-bot.example.test';
 const issuer = 'https://access.example.test';
 const firstId = '11111111-1111-4111-8111-111111111111';
 const secondId = '22222222-2222-4222-8222-222222222222';
@@ -19,7 +20,7 @@ const opA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const opB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const at = '2026-12-16T09:00:00.000Z';
 
-test('built Worker isolates share D1, reject a competing revision, and roll back a failing SQL batch', async t => {
+test('built Web and Bot Workers share D1, reject a competing revision, and roll back a failing SQL batch', async t => {
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const jwk = await exportJWK(publicKey);
   const bundle = await readFile(new URL('../../dist/worker/index.mjs', import.meta.url), 'utf8');
@@ -39,21 +40,25 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.equal(config.vars.OWNER_ID, 'example-owner');
   assert.equal(config.assets.run_worker_first, true);
   assert.equal(config.d1_databases[0].binding, 'DATA');
-  assert.equal(config.queues.consumers[0].queue, config.queues.producers[0].queue);
+  assert.deepEqual(config.queues, { producers: [], consumers: [] });
+  assert.equal(config.routes, undefined);
   const common = {
     compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags, modulesRoot: out, modules,
-    routes: [origin + '/*'],
     d1Databases: { DATA: 'synthetic-item-d1' },
     r2Buckets: { BACKUPS: 'synthetic-item-backups' },
     assets: { directory: out + 'assets', binding: 'ASSETS', run_worker_first: true },
     outboundService: () => new Response('Unexpected outbound request.', { status: 502 }),
     bindings: {
-      APP_ORIGIN: origin, ACCESS_ISSUER: issuer, WEB_AUDIENCE: 'web', MCP_AUDIENCE: 'mcp', OWNER_ID: 'user-a', OWNER_EMAIL: 'owner@example.test',
+      APP_ORIGIN: origin, MCP_ORIGIN: botOrigin, ACCESS_ISSUER: issuer, WEB_AUDIENCE: 'web', MCP_AUDIENCE: 'mcp', OWNER_ID: 'user-a', OWNER_EMAIL: 'owner@example.test',
     },
   };
   const capacityFixtures = ['capacity', 'receipt-ok', 'receipt-fail', 'large-note'];
+  const botConfig = { ...common, assets: undefined };
   const mf = new Miniflare(convertV4MiniflareOptions({
-    workers: [{ ...common, name: 'items-a' }, { ...common, name: 'items-b' }, { ...common, name: 'items-observer' },
+    workers: [
+      { ...common, name: 'items-a', routes: [origin + '/*'] },
+      { ...botConfig, name: 'items-b', routes: [botOrigin + '/*'] },
+      { ...common, name: 'items-observer' },
       { ...common, name: 'items-wrong-owner', bindings: { ...common.bindings, OWNER_ID: 'unrelated' } },
       ...['items-restored', 'items-bound', ...capacityFixtures].map(name => ({
         ...common, name, d1Databases: { DATA: 'synthetic-' + name + '-d1' },
@@ -78,7 +83,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
       ('https://access.example.test','access-service:0123456789abcdef0123456789abcdef.access','mcp','actor-b','bot',1,1,0)`),
   ]);
   const workerA = await mf.getWorker('items-a');
-  const workerB = await mf.getWorker('items-b');
+  const workerB = { fetch: (url, init) => mf.dispatchFetch(url, init) };
   const token = (subject, aud, claims = { email: 'owner@example.test' }) =>
     new SignJWT(claims).setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer)
       .setAudience(aud).setSubject(subject).setIssuedAt().setExpirationTime('5m').sign(privateKey);
@@ -88,13 +93,15 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   const wrongOwner = await mf.getWorker('items-wrong-owner');
   assert.equal((await wrongOwner.fetch(origin + '/api/session', { headers: { 'cf-access-jwt-assertion': jwtWeb } })).status, 403);
   await assert.rejects(database.prepare("INSERT OR REPLACE INTO item_head VALUES ('user-b',0,'epoch-b')").run());
+  assert.equal((await mf.dispatchFetch(origin + '/mcp')).status, 404);
+  assert.equal((await mf.dispatchFetch(botOrigin + '/api/session')).status, 404);
   assert.equal((await workerA.fetch(origin + '/index.html')).status, 401);
   const asset = await workerA.fetch(origin + '/items.js', { headers: { 'cf-access-jwt-assertion': jwtWeb } });
   assert.equal(asset.status, 200);
   assert.equal(asset.headers.get('cache-control'), 'private, no-store');
   assert.match(await asset.text(), /get_item_operation/);
   async function rpc(worker, jwt, name, args) {
-    const response = await worker.fetch(origin + '/mcp', {
+    const response = await worker.fetch(botOrigin + '/mcp', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + jwt },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
@@ -104,7 +111,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   }
   const observer = await mf.getWorker('items-observer');
   const message = async (method, params) => {
-    const response = await observer.fetch(origin + '/mcp', {
+    const response = await observer.fetch(botOrigin + '/mcp', {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + jwtA },
       body: JSON.stringify({ jsonrpc: '2.0', id: 5, method, params }),
     });
@@ -117,7 +124,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.match(app.text, /ui\/initialize/);
   assert.doesNotMatch(app.text, /<script[^>]* src=|<link[^>]* href=/i);
   assert.deepEqual(app._meta.ui.csp.connectDomains, []);
-  const stream = await observer.fetch(origin + '/mcp', {
+  const stream = await observer.fetch(botOrigin + '/mcp', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + jwtA,
       accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2026-07-28',
@@ -146,8 +153,17 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   assert.equal((await frame()).params._meta.revision, 0);
   const change = (operation_id, id, expected_revision = 0) => ({ operation_id, schemaVersion: 2, expected_revision,
     change: { kind: 'put_item', id, title: 'Synthetic title', notes: 'NUL\0 emoji 🪴 lone \ud800\n' } });
+  const { csrf_token: csrf } = await (await mf.dispatchFetch(origin + '/api/session', {
+    headers: { 'cf-access-jwt-assertion': jwtWeb },
+  })).json();
   const contenders = [change(opA, firstId), change(opB, secondId)];
-  const results = await Promise.all(contenders.map((args, index) => rpc(index ? workerB : workerA, jwtA, 'apply_item_change', args)));
+  const results = await Promise.all([
+    mf.dispatchFetch(origin + '/api/items', {
+      method: 'POST', headers: { 'cf-access-jwt-assertion': jwtWeb, 'content-type': 'application/json', 'x-csrf-token': csrf, origin },
+      body: JSON.stringify({ name: 'apply_item_change', arguments: contenders[0] }),
+    }).then(response => response.json()),
+    rpc(workerB, jwtA, 'apply_item_change', contenders[1]),
+  ]);
   const winner = results.findIndex(result => result.revision === 1);
   assert.notEqual(winner, -1);
   assert.equal(results[1 - winner].error.code, 'revision_conflict');
@@ -183,7 +199,7 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   const stoppedAt = performance.now();
   assert.equal((await reader.read()).done, true);
   assert.ok(performance.now() - stoppedAt < 4_000, 'revocation closes the stream before its normal timeout');
-  assert.equal((await workerA.fetch(origin + '/mcp', { headers: { authorization: 'Bearer ' + jwtA } })).status, 403);
+  assert.equal((await workerA.fetch(botOrigin + '/mcp', { headers: { authorization: 'Bearer ' + jwtA } })).status, 403);
   assert.equal((await rpc(workerB, jwtB, 'list_items', {})).revision, 1);
 
   const bucket = await mf.getR2Bucket('BACKUPS', 'items-a');
@@ -223,9 +239,9 @@ test('built Worker isolates share D1, reject a competing revision, and roll back
   const compared = compareRecovery({ backup: recovered, credential_ledger: credentialLedger, observed_head: observedHead }, readback);
   assert.deepEqual(compared.findings, []);
   const restoredWorker = await mf.getWorker('items-restored');
-  const oldAuth = await restoredWorker.fetch(origin + '/mcp', { headers: { authorization: 'Bearer ' + jwtA } });
+  const oldAuth = await restoredWorker.fetch(botOrigin + '/mcp', { headers: { authorization: 'Bearer ' + jwtA } });
   assert.equal(oldAuth.status, 403);
-  const omittedBot = await restoredWorker.fetch(origin + '/mcp', { headers: { authorization: 'Bearer ' + jwtB } });
+  const omittedBot = await restoredWorker.fetch(botOrigin + '/mcp', { headers: { authorization: 'Bearer ' + jwtB } });
   assert.equal(omittedBot.status, 403);
   const restoredWeb = await restoredWorker.fetch(origin + '/api/items', { method: 'POST', headers: {
     'cf-access-jwt-assertion': jwtWeb, 'content-type': 'application/json', origin,

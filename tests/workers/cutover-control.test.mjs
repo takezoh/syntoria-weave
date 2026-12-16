@@ -20,9 +20,13 @@ const operation = '33333333-3333-4333-8333-333333333333';
 const owner = 'synthetic-owner';
 const issuer = 'https://access.example.test';
 const plan = {
-  target: { account_id: 'a'.repeat(32), database_id: epoch, database_name: 'isolated-data', worker: 'isolated-worker', worker_version: item, web_host: 'web.example.test', bot_host: 'bot.example.test' },
+  target: {
+    account_id: 'a'.repeat(32), database_id: epoch, database_name: 'isolated-data',
+    web: { worker: 'entry-web', host: 'web.example.test', old_version: epoch, new_version: item },
+    bot: { worker: 'entry-bot', host: 'bot.example.test', old_version: item, new_version: operation },
+  },
   source: { host: 'postgres.example.test', port: 5432, database: 'synthetic', fence_sha256: 'b'.repeat(64) },
-  access_issuer: issuer, web_audience: 'web', mcp_audience: 'mcp', owner_id: owner, epoch,
+  access_issuer: issuer, web_audience: 'web', mcp_audience: 'mcp', owner_id: owner, owner_email: 'owner@example.test', epoch,
 };
 const ledger = { owner_id: owner, credentials: [
   { issuer, subject: 'synthetic-person', channel: 'web', actor_id: 'editor', actor_kind: 'user', version: 1, enabled: 1, can_write: 1 },
@@ -125,7 +129,7 @@ for (const [name, make] of [['Fake', fake], ['D1 SQLite', t => d1Fixture(t).targ
     const target = make(t);
     const control = createCutoverControl({ target, now: () => at });
     const capture = sealCutoverSource(plan, fixture());
-    for (const [key, other] of [['account_id', 'b'.repeat(32)], ['database_id', operation], ['database_name', 'unrelated'], ['worker_version', operation]]) {
+    for (const [key, other] of [['account_id', 'b'.repeat(32)], ['database_id', operation], ['database_name', 'unrelated'], ['web', { ...plan.target.web, new_version: operation }]]) {
       target.changeIdentity({ [key]: other });
       await assert.rejects(control.import(plan, capture, ledger), /target_identity_mismatch/);
       target.changeIdentity({ [key]: plan.target[key] });
@@ -244,14 +248,27 @@ test('D1 fence and normal Item write share an atomic boundary even if the first 
     expected_revision: 2 }), { code: 'cutover_blocked' });
 });
 
-test('Cloudflare D1 adapter composes scoped management requests with the same SQLite operations', async t => {
+test('the existing entrances can import behind their old versions and only open when both updated versions serve', async t => {
   const { sqlite } = d1Fixture(t);
   const root = '/client/v4/accounts/' + plan.target.account_id;
   const db = '/d1/database/' + plan.target.database_id;
-  const worker = '/workers/scripts/' + plan.target.worker;
   const headers = { authorization: 'Bearer synthetic-management-credential' };
   const query = [];
-  let attached = false;
+  const vars = {
+    OWNER_ID: owner, OWNER_EMAIL: plan.owner_email, ACCESS_ISSUER: issuer,
+    WEB_AUDIENCE: plan.web_audience, MCP_AUDIENCE: plan.mcp_audience,
+    APP_ORIGIN: 'https://' + plan.target.web.host, MCP_ORIGIN: 'https://' + plan.target.bot.host,
+  };
+  const entries = [plan.target.web, plan.target.bot].map(entry => ({
+    ...entry, domain: entry.host, active: entry.old_version, previews: false, routes: [], percent: 100,
+    oldBindings: [{ name: 'UPSTREAM', type: 'plain_text', text: 'https://gateway.example.test' }],
+    newBindings: [
+      { name: 'DATA', type: 'd1', id: plan.target.database_id },
+      ...Object.entries(vars).map(([name, text]) => ({ name, type: 'plain_text', text })),
+    ],
+  }));
+  entries[0].newBindings.push({ name: 'ASSETS', type: 'assets' });
+  const [web, bot] = entries;
   const send = async (input, init) => {
     const url = new URL(input);
     assert.equal(url.origin, 'https://api.cloudflare.com');
@@ -261,22 +278,7 @@ test('Cloudflare D1 adapter composes scoped management requests with the same SQ
     const path = url.pathname.slice(root.length);
     let result;
     if (path === db) result = { uuid: plan.target.database_id, name: plan.target.database_name };
-    else if (path === worker + '/settings') result = { bindings: [
-      { name: 'DATA', type: 'd1', id: plan.target.database_id },
-      { name: 'OWNER_ID', type: 'plain_text', text: owner },
-      { name: 'ACCESS_ISSUER', type: 'plain_text', text: issuer },
-      { name: 'WEB_AUDIENCE', type: 'plain_text', text: plan.web_audience },
-      { name: 'MCP_AUDIENCE', type: 'plain_text', text: plan.mcp_audience },
-      { name: 'APP_ORIGIN', type: 'plain_text', text: 'https://' + plan.target.web_host },
-      { name: 'MCP_ORIGIN', type: 'plain_text', text: 'https://' + plan.target.bot_host },
-    ] };
-    else if (path === worker + '/subdomain') result = { enabled: false, previews_enabled: false };
-    else if (path === '/workers/services/' + plan.target.worker + '/environments/production/routes') result = [];
-    else if (path === '/workers/domains/records') result = attached ? [plan.target.web_host, plan.target.bot_host]
-      .map(hostname => ({ hostname, service: plan.target.worker, environment: 'production', enabled: true })) : [];
-    else if (path === worker + '/deployments') result = { deployments: [{ versions: [{ version_id: plan.target.worker_version, percentage: 100 }] }] };
-    else {
-      assert.equal(path, db + '/query');
+    else if (path === db + '/query') {
       const { batch } = JSON.parse(init.body);
       query.push(...batch);
       sqlite.exec('BEGIN IMMEDIATE');
@@ -287,24 +289,77 @@ test('Cloudflare D1 adapter composes scoped management requests with the same SQ
         sqlite.exec('ROLLBACK');
         throw error;
       }
+    } else if (path === '/workers/domains/records') {
+      const entry = entries.find(value => value.worker === url.searchParams.get('service'));
+      assert.ok(entry);
+      result = [{ hostname: entry.domain, service: entry.worker, environment: 'production', enabled: true }];
+    } else {
+      const entry = entries.find(({ worker }) => path.startsWith('/workers/scripts/' + worker + '/')
+        || path === '/workers/services/' + worker + '/environments/production/routes');
+      assert.ok(entry);
+      if (path.endsWith('/subdomain')) result = { enabled: false, previews_enabled: entry.previews };
+      else if (path.endsWith('/routes')) result = entry.routes;
+      else if (path.endsWith('/deployments')) result = { deployments: [{ versions: [{ version_id: entry.active, percentage: entry.percent }] }] };
+      else if (path.endsWith('/versions/' + entry.old_version)) result = { id: entry.old_version, resources: { bindings: entry.oldBindings } };
+      else if (path.endsWith('/versions/' + entry.new_version)) result = { id: entry.new_version, resources: { bindings: entry.newBindings } };
+      else assert.fail('Unexpected management read');
     }
     return Response.json({ success: true, result });
   };
   const target = cloudflareCutoverTarget(plan, 'synthetic-management-credential', send);
   const control = createCutoverControl({ target, now: () => at });
   const capture = sealCutoverSource(plan, fixture({ large: true }));
-  attached = true;
+
+  bot.oldBindings.push({ name: 'UNEXPECTED_ALIAS', type: 'd1', id: plan.target.database_id });
+  await assert.rejects(control.import(plan, capture, ledger), /legacy_target_not_isolated/);
+  bot.oldBindings.pop();
+  bot.oldBindings.push({ name: 'UNEXPECTED_PROXY', type: 'service', service: web.worker });
+  await assert.rejects(control.import(plan, capture, ledger), /legacy_target_not_isolated/);
+  bot.oldBindings.pop();
+  web.active = web.new_version;
+  await assert.rejects(control.import(plan, capture, ledger), /target_version_mismatch/);
+  web.active = web.old_version;
+  bot.domain = 'unrelated.example.test';
   await assert.rejects(control.import(plan, capture, ledger), /target_ingress_mismatch/);
-  attached = false;
+  bot.domain = bot.host;
+  bot.previews = true;
+  await assert.rejects(control.import(plan, capture, ledger), /target_ingress_mismatch/);
+  bot.previews = false;
+  web.routes = [{ pattern: 'extra.example.test/*' }];
+  await assert.rejects(control.import(plan, capture, ledger), /target_ingress_mismatch/);
+  web.routes = [];
+  bot.newBindings[0].id = operation;
+  await assert.rejects(control.import(plan, capture, ledger), /target_identity_mismatch/);
+  bot.newBindings[0].id = plan.target.database_id;
+  assert.equal(sqlite.prepare('SELECT count(*) AS total FROM item_head').get().total, 0);
   await control.import(plan, capture, ledger);
   const review = await control.assess(plan, capture, ledger);
   assert.ok(query.every(row => row.params.length <= 100));
   assert.ok(query.some(row => row.params.some(value => typeof value === 'string' && value.length > 62_000)));
   assert.ok(query.every(row => !row.sql.includes('old-undo-canary')));
-  await assert.rejects(control.release(plan, capture, ledger, review, signoff(review)), /target_ingress_mismatch/);
-  attached = true;
-  assert.equal((await control.release(plan, capture, ledger, review, signoff(review))).released_at, at);
+
+  web.active = web.new_version;
+  await assert.rejects(control.release(plan, capture, ledger, review, signoff(review)), /target_version_mismatch/);
+  assert.equal((await target.state(plan)).released_at, null);
   assert.equal((await control.refence(plan, beforeWrite)).source_reopen, 'review_required');
+  web.active = web.old_version;
+  assert.equal((await target.state(plan)).released_at, null);
+
+  web.active = web.new_version;
+  bot.active = bot.new_version;
+  await assert.rejects(control.release(plan, capture, ledger, review, signoff(review)), /stale_cutover_assessment/);
+  const fresh = await control.assess(plan, capture, ledger);
+  bot.percent = 50;
+  await assert.rejects(control.release(plan, capture, ledger, fresh, signoff(fresh)), /target_version_mismatch/);
+  bot.percent = 100;
+  const candidateAudience = bot.newBindings.find(row => row.name === 'MCP_AUDIENCE');
+  candidateAudience.text = 'wrong-bot-audience';
+  await assert.rejects(control.release(plan, capture, ledger, fresh, signoff(fresh)), /target_identity_mismatch/);
+  candidateAudience.text = plan.mcp_audience;
+  assert.equal((await control.release(plan, capture, ledger, fresh, signoff(fresh))).released_at, at);
+  bot.active = bot.old_version;
+  assert.equal((await control.refence(plan, beforeWrite)).source_reopen, 'review_required');
+  assert.equal((await target.state(plan)).released_at, null);
 });
 
 test('workerd D1 accepts the same bind, reconciliation and fenced transition contract', async t => {
