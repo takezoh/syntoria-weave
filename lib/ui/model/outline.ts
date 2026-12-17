@@ -3,9 +3,9 @@ import {createCatalogTreeModel} from './catalog-tree';
 import type {NavigationSelection,NavigationSnapshot} from './navigation';
 import {createNavigationModel} from './navigation';
 import type {Drafts} from './drafts';
-import type {UiActionRecord} from './ui-projections';
+import type {UiActionRow} from './types';
 
-export interface OutlineSnapshot extends Omit<NavigationSnapshot,'actions'> {actions:readonly UiActionRecord[]}
+export interface OutlineSnapshot extends Omit<NavigationSnapshot,'actions'> {actions:readonly UiActionRow[]}
 export interface OutlineProjectionInput {
  snapshot:OutlineSnapshot;
  confirmedSnapshot?:NavigationSnapshot|null;
@@ -19,7 +19,7 @@ export interface OutlineProjection {
  readonly presentation:ReturnType<ReturnType<typeof createNavigationModel>['present']>;
  readonly tree:boolean;
  readonly flat:boolean;
- readonly entries:readonly OutlineEntry<UiActionRecord>[];
+ readonly entries:readonly OutlineEntry<UiActionRow>[];
 }
 
 /** One readonly row projection feeds rendering, explicit selection and movement choices. */
@@ -30,12 +30,12 @@ export function createOutlineModel(navigation=createNavigationModel(),catalogTre
   const searchSnapshot=flat?{...snapshot,actions:snapshot.actions.map(action=>{const draft=input.drafts?.[action.id];return draft?.dirty?{...action,title:draft.title,notes:draft.notes}:action;})}:snapshot;
   const presentation=flat?navigation.present(searchSnapshot as unknown as NavigationSnapshot,selection):navigation.present(currentSnapshot,selection),actionRows=new Map((flat?searchSnapshot.actions:snapshot.actions).map(action=>[action.id,action]));
   const reveal=input.creationReveal?.view===selection.view?input.creationReveal.id:null;
-  let entries:OutlineEntry<UiActionRecord>[];
+  let entries:OutlineEntry<UiActionRow>[];
   if(tree){
-   entries=catalogTree.outline(snapshot as unknown as NavigationSnapshot,selection.view as 'projects'|'tags',navigation.displayFilter(selection),input.collapsed||[],reveal).map(entry=>entry.kind==='action'?{...entry,action:actionRows.get(entry.id)??entry.action as UiActionRecord}:entry);
+   entries=catalogTree.outline(snapshot as unknown as NavigationSnapshot,selection.view as 'projects'|'tags',navigation.displayFilter(selection),input.collapsed||[],reveal).map(entry=>entry.kind==='action'?{...entry,action:actionRows.get(entry.id)??entry.action as UiActionRow}:entry);
   }else{
    const visible=presentation.actions;
-   entries=visible.map(action=>({key:action.id,kind:'action' as const,id:action.id,level:flat?0:Math.min(3,input.depth?.(action.id)??0),label:action.title,parentKey:null,catalogId:null,expandable:false,action:(selection.view==='perspective'?action as UiActionRecord:actionRows.get(action.id)??action as UiActionRecord)}));
+   entries=visible.map(action=>({key:action.id,kind:'action' as const,id:action.id,level:flat?0:Math.min(3,input.depth?.(action.id)??0),label:action.title,parentKey:null,catalogId:null,expandable:false,action:(selection.view==='perspective'?action as UiActionRow:actionRows.get(action.id)??action as UiActionRow)}));
    if(!flat&&selection.view!=='perspective'&&reveal&&!entries.some(entry=>entry.id===reveal)){
     const action=actionRows.get(reveal);if(action)entries.push({key:action.id,kind:'action',id:action.id,level:Math.min(3,input.depth?.(action.id)??0),label:action.title,parentKey:null,catalogId:null,expandable:false,action});
    }

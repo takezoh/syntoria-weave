@@ -1,10 +1,10 @@
-import type {RecentChangeItem} from '../../data/types';
+import type {ChangeFeedItem} from '../model/item-receipts';
 import type {ReviewMarkPort} from '../ports';
 import {validRecentChangePage,type ChangeFilter} from '../model/changes';
 
 export type ChangesState=Readonly<{
  status:'idle'|'loading'|'ready'|'error';
- items:readonly RecentChangeItem[];
+ items:readonly ChangeFeedItem[];
  headRevision:number|null;
  nextBeforeRevision:number|null;
  loadingMore:boolean;

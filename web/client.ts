@@ -1,5 +1,5 @@
 type RuntimeConfig=Readonly<{apiOrigin:string;gateOrigin:string;appId:string;loginRedirectUri:string;appName:string|null;authProvider?:'access'}>;
-type Session=Readonly<{account_scope:string;csrf_token:string}>;
+type Session=Readonly<{store_scope:string;csrf_token:string}>;
 
 const frame=document.querySelector<HTMLIFrameElement>('#workspace')!;
 const access=document.querySelector<HTMLElement>('#access')!,message=document.querySelector<HTMLElement>('#message')!;
@@ -53,7 +53,7 @@ function showState(text:string,mode:'login'|'retry'|'authenticated'|'recovery'='
 }
 
 function sessionUrl(){return new URL('/api/session',runtime!.apiOrigin);}
-function actionsUrl(){return new URL('/api/actions',runtime!.apiOrigin);}
+function itemsUrl(){return new URL('/api/items',runtime!.apiOrigin);}
 function gateUrl(path:string){return new URL(path,runtime!.gateOrigin);}
 
 function installContentPolicy(value:RuntimeConfig){
@@ -72,9 +72,9 @@ async function refreshSession(){
  if(response.status===503){session=null;blocked=true;showState('The API authorization service is unavailable. Try again shortly.','retry');return false;}
  if(!response.ok){session=null;blocked=true;showState('The API could not confirm this session. Try again shortly.','retry');return false;}
  const next=await response.json() as Session;
- if(typeof next.account_scope!=='string'||typeof next.csrf_token!=='string'||!next.csrf_token){session=null;blocked=true;showState('The API returned an invalid session response.','retry');return false;}
- if(account&&account!==next.account_scope){session=null;blocked=true;showState('A different account is signed in. Your prior edits are retained. Sign out this device, then sign back into the original account.','recovery');return false;}
- blocked=false;account=next.account_scope;session=next;showState('Signed in.','authenticated');
+ if(typeof next.store_scope!=='string'||typeof next.csrf_token!=='string'||!next.csrf_token){session=null;blocked=true;showState('The API returned an invalid session response.','retry');return false;}
+ if(account&&account!==next.store_scope){session=null;blocked=true;showState('A different account is signed in. Your prior edits are retained. Sign out this device, then sign back into the original account.','recovery');return false;}
+ blocked=false;account=next.store_scope;session=next;showState('Signed in.','authenticated');
  if(!frame.getAttribute('src'))frame.src='/workspace.html';
  frame.hidden=false;
  return true;
@@ -145,7 +145,7 @@ window.addEventListener('message',async event=>{
    if(blocked||!session||!runtime)result={isError:true,structuredContent:{error:{code:'unauthenticated',message:'Sign into the original account. Your proposal is retained.'}}};
    else{
     try{
-     const response=await fetch(actionsUrl(),{method:'POST',cache:'no-store',credentials:'include',mode:'cors',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf_token},body:JSON.stringify(call.params)});
+     const response=await fetch(itemsUrl(),{method:'POST',cache:'no-store',credentials:'include',mode:'cors',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf_token},body:JSON.stringify(call.params)});
      const data=await response.json() as {error?:string;message?:string};
      result=response.ok?{structuredContent:data}:{isError:true,structuredContent:{error:{code:data.error??'outcome_unknown',message:data.message}}};
      if(response.status===401){session=null;blocked=true;showState('A different account or expired session was detected. Your proposal and exact request are retained. Sign out this device, then sign back into the original account.','recovery');}

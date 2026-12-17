@@ -16,7 +16,7 @@ import {visibleActions,scopeTitle,reviewChangeSummary,errorMessage,warningMessag
 import {mergeHostContext,formatTimestamp} from './model/display';
 import {createNavigationModel} from './model/navigation';
 import {iconSvg} from './model/icons';
-import {createToolClient} from './effects/tool-client';
+import {createItemToolClient} from './effects/item-client';
 import {mountDom} from './effects/dom.js';
 import {createReviewMarkStore} from './effects/review-mark';
 import {createHostTransport,createDisplayBridge} from './effects/host';
@@ -58,4 +58,4 @@ const diagnostics:UiDiagnosticsPort|undefined=document.documentElement.dataset.u
 }:undefined;
 // Browser storage can throw on access in sandboxed host frames; the adapter then keeps the mark in memory.
 const reviewMarks=createReviewMarkStore(()=>{try{return window.localStorage;}catch{return null;}});
-const mounted=mountDom(document,window,transport,{next:()=>crypto.randomUUID()},model,createToolClient,createUiController,createDisplayBridge,diagnostics,reviewMarks);
+const mounted=mountDom(document,window,transport,{next:()=>crypto.randomUUID()},model,createItemToolClient,createUiController,createDisplayBridge,diagnostics,reviewMarks);

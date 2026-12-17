@@ -1,8 +1,8 @@
-import { decodeChangeCursor, encodeChangeCursor } from '../data/model/cursor-token';
+import { decodeChangeCursor, encodeChangeCursor } from '../domain/cursor-token';
 import { ActionError, canonical, exact, fail, id, instant, object } from '../domain/values';
-import { evaluateItemPerspective, evaluateItemView, itemDeltaKey, itemType, planItemChanges, planItemUndo } from '../domain/item';
+import { deferBeyondDueWarnings, evaluateItemPerspective, evaluateItemView, itemDeltaKey, itemType, itemUndoConflicts, planItemChanges, planItemUndo } from '../domain/item';
 import { assertItemCollectionBudget, MAX_ITEM_CHANGES, MAX_ITEM_RECEIPT_BYTES, serializedItemBytes } from '../domain/item-budget';
-import type { ItemDelta, ItemReceipt, ItemSnapshot } from '../data/types';
+import type { Item, ItemDelta, ItemFeedReceipt, ItemReceipt, ItemSnapshot } from '../data/types';
 import type { ItemAccess, ItemHead, ItemStore } from './item-ports';
 
 type Dependencies = Readonly<{
@@ -90,7 +90,8 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     const context = contextAt(head, revision);
     const payload = canonical({ name: 'apply_item_change', arguments: { ...args, operation_id: previewOperation } });
     const { changes } = checkedReceipt(previewOperation, null, context, snapshot, planItemChanges(snapshot, inputs, context), payload);
-    return { revision, evaluated_at: context.now, changes };
+    const warnings = deferBeyondDueWarnings(changes.filter(delta => delta.table === 'items' && delta.after !== null).map(delta => delta.after as Item));
+    return { revision, evaluated_at: context.now, changes, warnings };
   }
 
   async function write(name: string, args: Record<string, unknown>) {
@@ -169,6 +170,15 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     };
   }
 
+  /** Decides, against the current state, whether each receipt's Undo would lose a later change. */
+  async function undoConflictsFor(page: readonly ItemReceipt[]): Promise<ItemFeedReceipt[]> {
+    if (!page.length) return [];
+    const postItems = [...new Set(page.flatMap(row => row.changes.flatMap(delta =>
+      delta.table === 'posts' ? [(delta.after ?? delta.before)!.item_id] : [])))];
+    const { snapshot } = await store.snapshot(postItems);
+    return page.map(row => ({ ...row, undo_conflict: itemUndoConflicts(snapshot, row.changes) }));
+  }
+
   async function changes(args: Record<string, unknown>) {
     exact(args, ['cursor', 'limit']);
     const cursor = decodeChangeCursor(args.cursor);
@@ -194,7 +204,8 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     }
     if (position < through && !page.length) fail('cursor_reset_required', 'Change history is incomplete. Read a new snapshot.', 409);
     const hasMore = position < through;
-    return { changes: page, has_more: hasMore, through_revision: through, next_cursor: encodeChangeCursor(scope, position, hasMore ? through : null) };
+    const feed = await undoConflictsFor(page);
+    return { changes: feed, has_more: hasMore, through_revision: through, next_cursor: encodeChangeCursor(scope, position, hasMore ? through : null) };
   }
 
   async function receipt(args: Record<string, unknown>) {

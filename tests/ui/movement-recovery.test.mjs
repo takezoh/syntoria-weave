@@ -8,19 +8,16 @@ import {createMovementModel} from '../../lib/ui/model/movement.ts';
 import {createTreeDropModel} from '../../lib/ui/model/tree-drop.ts';
 import {createCatalogDraftModel} from '../../lib/ui/model/catalog-drafts.ts';
 import {createTransientModel} from '../../lib/ui/model/transient-create.ts';
-import {actionCallForUser} from '../helpers/user-composition.mjs';
-import {memoryActionStore} from '../helpers/memory-action-store.mjs';
+import {createItemUiCall} from '../helpers/item-ui-call.mjs';
 
-const now='2026-10-03T00:00:00Z';
 const uuid=()=>crypto.randomUUID();
-const settle=async()=>{for(let index=0;index<120;index++)await Promise.resolve();};
+// Created IDs are digested by SubtleCrypto, which completes on the libuv pool, so each turn waits on a timer.
+const settle=async()=>{for(let index=0;index<50;index++)await new Promise(r=>setTimeout(r,1));};
 
 async function fixture(){
- const store=memoryActionStore(),calls=[],messages=[],timerQueue=new Map();
- const ports={store,clock:()=>now,newId:uuid},user='move-recovery';
- const real=(name,args={})=>actionCallForUser(ports,user,name,args);
+ const {call:real}=await createItemUiCall({});const calls=[],messages=[],timerQueue=new Map();
  const write=async(kind,payload)=>real('apply_change',{
-  schemaVersion:2,operationId:uuid(),expectedRevision:(await store.readSnapshot(user)).revision,kind,payload,
+  schemaVersion:2,operationId:uuid(),expectedRevision:(await real('read_items')).revision,kind,payload,
  });
  const ids=[];
  for(const title of ['Source','Other','Destination','Unrelated'])
@@ -39,7 +36,7 @@ async function fixture(){
    return result;
   },
  });
- controller.accept(await real('list_actions'));
+ controller.accept(await real('read_items'));
  return {
   controller,calls,messages,ids,real,write,timerQueue,
   setLost(){lose=true;},
@@ -56,7 +53,7 @@ async function preserveThroughRecovery(method){
  const exact=structuredClone(f.controller.state.unknown.args);
  assert.equal(exact.kind,'action_move');
  await f.write('edit',{id,title:'External correction'});
- f.controller.accept(await f.real('list_actions'));
+ f.controller.accept(await f.real('read_items'));
  f.controller.editDraft(id,{notes:'Newer unsaved notes'});
  assert.equal(f.timerQueue.size>0,true);
  await f.controller[method]();
@@ -72,7 +69,7 @@ async function preserveThroughRecovery(method){
  );
  await f.controller.undo();
  await settle();
- const latest=await f.real('list_actions');
+ const latest=await f.real('read_items');
  assert.equal(latest.actions.find(row=>row.id===id).title,'External correction');
  assert.equal(latest.actions.find(row=>row.id===id).parent_id,target);
  assert.equal(f.controller.state.drafts[id].notes,'Newer unsaved notes');
@@ -93,7 +90,7 @@ test('a held promise that returns an older snapshot cannot overwrite a correctio
  assert.equal(f.controller.move({ids:[id],placement:'inside',anchor_id:target}),true);
  await settle();
  await f.write('edit',{id,title:'External correction'});
- f.controller.accept(await f.real('list_actions'));
+ f.controller.accept(await f.real('read_items'));
  f.controller.editDraft(id,{notes:'Newer unsaved notes'});
  f.release();
  await settle();
@@ -103,7 +100,7 @@ test('a held promise that returns an older snapshot cannot overwrite a correctio
  assert.equal(f.controller.state.drafts[id].dirty,true);
  await f.controller.undo();
  await settle();
- const latest=await f.real('list_actions');
+ const latest=await f.real('read_items');
  assert.equal(latest.actions.find(row=>row.id===id).title,'External correction');
  assert.equal(latest.actions.find(row=>row.id===id).parent_id,target);
  assert.equal(f.controller.state.drafts[id].notes,'Newer unsaved notes');

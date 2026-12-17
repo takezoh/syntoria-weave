@@ -131,6 +131,6 @@ export const results = {
     objectSchema({ status: kind('committed'), receipt }),
     objectSchema({ status: enumeration('imported', 'unknown') }),
   ),
-  preview: objectSchema({ revision: count, evaluated_at: timestamp, changes: delta }),
+  preview: objectSchema({ revision: count, evaluated_at: timestamp, changes: delta, warnings: array(objectSchema({ id: uuid, due_at: timestamp })) }),
   receipt,
 };

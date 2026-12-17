@@ -61,7 +61,7 @@ function item(snapshot:UiSnapshot,occurrences:readonly Occurrence[],actions:Map<
 export function projectSelectionContext(input:SelectionContextInput):SelectionContext {
  const {snapshot,navigation,selection}=input;
  if(!snapshot)return {schemaVersion:1,instanceId:input.instanceId,contextVersion:input.contextVersion,availability:'unavailable',snapshotRevision:null,view:{kind:navigation.view,classificationId:null,perspectiveId:null},active:null,selected:[]};
- const actions=new Map(snapshot.actions.map(action=>[action.id,action])),projects=new Map(((snapshot.projects||[]) as {id:string;name:string}[]).map(record=>[record.id,record])),tags=new Map(((snapshot.tags||[]) as {id:string;name:string}[]).map(record=>[record.id,record]));
+ const actions=new Map(snapshot.actions.map(action=>[action.id,action])),projects=new Map((snapshot.projects||[]).map(record=>[record.id,{id:record.id,name:record.title}])),tags=new Map(((snapshot.tags||[]) as {id:string;name:string}[]).map(record=>[record.id,record]));
  const active=input.activeOccurrence?item(snapshot,[input.activeOccurrence],actions,projects,tags):null,groups=new Map<string,Occurrence[]>();
  for(const occurrence of selection.occurrences){
   const groupKey=occurrence.kind+':'+(occurrence.localUnsaved?'local:':'saved:')+occurrence.id,group=groups.get(groupKey)||[];

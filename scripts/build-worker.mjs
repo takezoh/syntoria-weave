@@ -1,46 +1,59 @@
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { cp, mkdir, readFile } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build as buildSite } from 'vite';
 
 const require = createRequire(import.meta.url);
 const wrangler = createRequire(require.resolve('wrangler/package.json'));
 const { build } = wrangler('esbuild');
 const root = fileURLToPath(new URL('..', import.meta.url));
-const output = new URL('../dist/worker/', import.meta.url);
-const web = new URL('../web/item-worker/', import.meta.url);
-const asset = name => readFile(new URL(name, web), 'utf8');
-const options = { absWorkingDir: root, bundle: true, platform: 'browser', target: 'es2022', legalComments: 'eof' };
+const web = fileURLToPath(new URL('../web/', import.meta.url));
+const output = fileURLToPath(new URL('../dist/worker/', import.meta.url));
+const assets = fileURLToPath(new URL('../dist/worker/assets/', import.meta.url));
 
-const [html, css, app] = await Promise.all([
-  asset('index.html'),
-  asset('items.css'),
-  build({ ...options, entryPoints: ['web/item-worker/app.js'], format: 'iife', write: false }),
-]);
-const inline = (tag, content) => '<' + tag + '>' + content.replace(new RegExp('</' + tag, 'gi'), '<\\/' + tag) + '</' + tag + '>';
-const itemAppHtml = html
-  .replace('<link rel="stylesheet" href="/items.css">', () => inline('style', css))
-  .replace('<script type="module" src="/browser.js"></script>', '');
-const scriptAtEnd = itemAppHtml.replace('</body>', () => inline('script', app.outputFiles[0].text) + '</body>');
-await mkdir(output, { recursive: true });
+function run(args) {
+  const result = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit' });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${args.join(' ')} failed.`);
+}
+
+// The widget client bundle is generated before lib/widget.ts is compiled.
+run(['scripts/generate-widget-client.mjs']);
+await rm(output, { recursive: true, force: true });
+await mkdir(assets, { recursive: true });
+await buildSite({
+  configFile: false,
+  root: web,
+  logLevel: 'warn',
+  build: {
+    outDir: assets,
+    emptyOutDir: true,
+    target: 'es2022',
+    rollupOptions: {
+      input: { index: join(web, 'index.html'), authReturn: join(web, 'auth-return.html') },
+    },
+  },
+});
+run(['--import', './scripts/testing/register-loader.mjs', 'scripts/build-spa-widget.mjs', assets]);
 await build({
-  ...options,
+  absWorkingDir: root,
+  bundle: true,
+  platform: 'browser',
+  target: 'es2022',
+  legalComments: 'eof',
   stdin: {
     contents: `
       import { createItemWorker as create } from './lib/server/worker/entry.ts';
-      const itemAppHtml = ${JSON.stringify(scriptAtEnd)};
-      export const createItemWorker = options => create({ ...options, itemAppHtml });
+      import { widgetHtml } from './lib/widget.ts';
+      export const createItemWorker = options => create({ ...options, itemAppHtml: widgetHtml });
       export default createItemWorker();
     `,
     sourcefile: 'item-worker-build.mjs',
     resolveDir: root,
   },
-  outfile: fileURLToPath(new URL('index.mjs', output)),
+  outfile: join(output, 'index.mjs'),
   format: 'esm',
   conditions: ['workerd', 'worker'],
 });
-const assets = new URL('assets/', output);
-await mkdir(assets, { recursive: true });
-await Promise.all([
-  ...['index.html', 'browser.js', 'items.css'].map(name => cp(new URL(name, web), new URL(name, assets))),
-  build({ ...options, entryPoints: ['web/item-worker/items.js'], format: 'esm', outfile: fileURLToPath(new URL('items.js', assets)) }),
-]);

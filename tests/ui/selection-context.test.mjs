@@ -8,7 +8,7 @@ const otherActionId='22222222-2222-4222-8222-222222222222';
 const projectId='33333333-3333-4333-8333-333333333333';
 const tagId='44444444-4444-4444-8444-444444444444';
 const deletedId='55555555-5555-4555-8555-555555555555';
-const snapshot={revision:9,actions:[{id:actionId,title:'Saved action',notes:'private notes'},{id:otherActionId,title:'Active only',notes:'more private notes'}],projects:[{id:projectId,name:'Work',description:'private project description'}],tags:[{id:tagId,name:'Focus',description:'private tag description'}],perspectives:[{id:'66666666-6666-4666-8666-666666666666',name:'Private perspective',description:'hidden'}]};
+const snapshot={revision:9,actions:[{id:actionId,title:'Saved action',notes:'private notes'},{id:otherActionId,title:'Active only',notes:'more private notes'}],projects:[{id:projectId,title:'Work',description:'private project description'}],tags:[{id:tagId,name:'Focus',description:'private tag description'}],perspectives:[{id:'66666666-6666-4666-8666-666666666666',name:'Private perspective',description:'hidden'}]};
 const navigation={view:'projects',classificationId:projectId,perspectiveId:null,includeDescendants:false,statuses:['active'],includeDeferred:false};
 
 test('selection context groups saved entities, preserves occurrence identity, and excludes private or draft fields',()=>{

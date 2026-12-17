@@ -3,8 +3,8 @@ import { persistedAction, persistedActionTag, persistedPerspective, persistedPro
 import type { ChangeOperation, ChangeWindow, EntityDelta, RecentChange, RecentChangePage, RecentChangeWindow, RetainedOperation } from '../types';
 import { validClientName } from './client-name';
 
-import { encodeChangeCursor, isCursorScope, nonnegativeInteger, type ChangeCursor } from './cursor-token';
-export { decodeChangeCursor, encodeChangeCursor, MAX_CHANGE_CURSOR_LENGTH, type ChangeCursor } from './cursor-token';
+import { encodeChangeCursor, isCursorScope, nonnegativeInteger, type ChangeCursor } from '../../domain/cursor-token';
+export { decodeChangeCursor, encodeChangeCursor, MAX_CHANGE_CURSOR_LENGTH, type ChangeCursor } from '../../domain/cursor-token';
 
 export const MAX_CHANGE_PAGE_BYTES = 1_048_576;
 export const DEFAULT_CHANGE_PAGE_SIZE = 20;

@@ -31,7 +31,7 @@ test('choice projection retains a valid destination and selects a deterministic 
 });
 
 test('saved conflict projection resolves persisted catalog IDs to labels without mutating records',()=>{
- const action={id:'a',title:'Saved title',notes:'',order:2,flagged:false,revision:3,status:'active',project_id:'p',tags:[{id:'t'},{id:'missing'}],due_at:null,defer_until:'2026-10-14T09:00:00Z'};
+ const action={provenance:{created_by:null,updated_by:null},id:'a',title:'Saved title',notes:'',order:2,flagged:false,revision:3,status:'active',project_id:'p',tags:[{id:'t'},{id:'missing'}],due_at:null,defer_until:'2026-10-14T09:00:00Z'};
  const projects=[{id:'p',name:'Project',path:'Root / Project'}],tags=[{id:'t',name:'Tag',path:'Root / Tag'}],before=structuredClone({action,projects,tags});
  assert.equal(projectSavedComparison(['project_id','tag_ids','title','due_at','deferUntil'],action,projects,tags),[
   'Saved Project: Root / Project','Saved Tags: Unavailable tag, Root / Tag','Saved Title: Saved title','Saved Due: Empty','Saved Defer: 2026-10-14T09:00:00Z',
@@ -42,7 +42,7 @@ test('saved conflict projection resolves persisted catalog IDs to labels without
 
 
 test('action row projection derives badges, accessible title, and stable interaction signature without mutation',()=>{
- const action={id:'child',title:'  Review   notes ',notes:'',order:2,flagged:true,revision:3,status:'on-hold',project_id:'p',tags:[{id:'t',name:'Design',path:'Work / Design'}],due_at:'2026-10-14T09:00:00Z',parent_id:'parent',defer_reasons:[{id:'parent',title:'Launch',until:'2026-10-15T09:00:00Z',ancestor:true}]};
+ const action={provenance:{created_by:null,updated_by:null},id:'child',title:'  Review   notes ',notes:'',order:2,flagged:true,revision:3,status:'on-hold',project_id:'p',tags:[{id:'t',name:'Design',path:'Work / Design'}],due_at:'2026-10-14T09:00:00Z',parent_id:'parent',defer_reasons:[{id:'parent',title:'Launch',until:'2026-10-15T09:00:00Z',ancestor:true}]};
  const parent={id:'parent',title:'Launch',notes:'',order:1,flagged:false,revision:2,status:'active',project_id:null,tags:[],due_at:null};
  const entry={key:'action:child',level:1,parentKey:'action:parent'};
  const input={entry,action,actions:[parent,action],draft:{...action,title:'  Updated   notes '},tree:false,visibleActionIds:['child'],batchSelected:true,active:false,formattedDue:'Oct 14'};
@@ -69,7 +69,7 @@ test('catalog row projection reflects draft, collapsed state, and selection as p
 
 test('action inspector projection joins saved labels, retained edits, date state, and ancestor controls',()=>{
  const richText=createRichTextModel();
- const action={id:'a',title:'Saved',notes:'saved notes',metadata:'caller-only operational metadata',order:1,flagged:false,revision:3,status:'active',project_id:'p',tags:[{id:'t'}],due_at:'2026-10-14T09:00:00Z',defer_reasons:[{id:'parent',title:'Release',until:'2026-10-20T09:00:00Z',ancestor:true}]};
+ const action={provenance:{created_by:null,updated_by:null},id:'a',title:'Saved',notes:'saved notes',metadata:'caller-only operational metadata',order:1,flagged:false,revision:3,status:'active',project_id:'p',tags:[{id:'t'}],due_at:'2026-10-14T09:00:00Z',defer_reasons:[{id:'parent',title:'Release',until:'2026-10-20T09:00:00Z',ancestor:true}]};
  const draft={title:'Edited',notes:'unsaved notes',flagged:true,status:'active',project_id:'p',tag_ids:['t'],due_at:'2026-10-15T09:00:00Z',defer_until:null};
  const projects=[{id:'p',name:'Plan',parent_id:null}],tags=[{id:'t',name:'Urgent',parent_id:null}];
  const dates={due:pair('2026-10-15','09:00'),defer:pair('','')},before=structuredClone({action,draft,projects,tags,dates});
@@ -108,7 +108,7 @@ test('picker and move projections preserve deterministic choices and display lab
 });
 
 test('action inspector text mode renders unsaved proposals in view and parses nothing while editing',()=>{
- const action={id:'a',title:'Saved',notes:'saved',order:1,flagged:false,revision:1,status:'active',project_id:null,tags:[],defer_reasons:[]};
+ const action={provenance:{created_by:null,updated_by:null},id:'a',title:'Saved',notes:'saved',order:1,flagged:false,revision:1,status:'active',project_id:null,tags:[],defer_reasons:[]};
  const draft={title:'See https://example.com',notes:'- **unsaved**',flagged:false,status:'active',project_id:null,tag_ids:[]};
  const dates={due:pair('',''),defer:pair('','')},parsed=[],richText={inline:text=>{parsed.push(['inline',text]);return [{kind:'text',text}];},blocks:text=>{parsed.push(['blocks',text]);return [{kind:'paragraph',children:[{kind:'text',text}]}];}};
  const project=(textEditing,targetAvailable=true)=>projectActionInspector({formatDate:date=>date,id:'a',draft,action,targetAvailable,conflicts:[],projects:[],tags:[],dates,projectPickerFocused:false,formatInstant:String,textEditing,richText});

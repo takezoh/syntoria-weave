@@ -207,7 +207,7 @@ export function parseRichInline(source:string):RichInline[] {return inlineNodes(
 /** Multi-line text such as Notes: a Markdown subset whose single line breaks are kept. */
 export function parseRichBlocks(source:string):RichBlock[] {return parseBlocks(source.replace(/\r\n?/g,'\n').split('\n'),0);}
 
-/** Keyed variant for several texts rendered together, such as collaboration cards; it retains at most `limit` sources of each kind. */
+/** Keyed variant for several texts rendered together, such as cards; it retains at most `limit` sources of each kind. */
 export function createRichTextCache(limit=256){
  const inline=new Map<string,RichInline[]>(),blocks=new Map<string,RichBlock[]>();
  const read=<T>(cache:Map<string,T>,source:string,parse:(source:string)=>T):T=>{let value=cache.get(source);if(value===undefined){value=parse(source);if(cache.size>=limit)cache.delete(cache.keys().next().value as string);cache.set(source,value);}return value;};

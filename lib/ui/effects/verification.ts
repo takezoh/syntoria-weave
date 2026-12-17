@@ -4,7 +4,7 @@ export function createDiscardingEffects(effects:HostEffects,arm:{consume():boole
  const discarded=new Set<number>();
  return {...effects,
   send(message){const request=message as HostMessage&{params?:{name?:string}};
-   if(request.method==='tools/call'&&typeof request.id==='number'&&['add_action','apply_change','capture_intent','undo_change'].includes(request.params?.name||'')&&arm.consume())discarded.add(request.id);
+   if(request.method==='tools/call'&&typeof request.id==='number'&&['apply_item_change','undo_item_change'].includes(request.params?.name||'')&&arm.consume())discarded.add(request.id);
    effects.send(message);
   },
   listen(handler){return effects.listen(event=>{

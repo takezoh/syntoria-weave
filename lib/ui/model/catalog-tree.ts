@@ -1,4 +1,5 @@
 import type {NavigationSnapshot,NavigationCatalog,NavigationAction,NavigationFilter} from './navigation';
+import {catalogLabel,catalogRank} from './catalog-fields';
 export interface ActionOutlineEntry<TAction=NavigationAction> {readonly key:string;readonly kind:'action';readonly id:string;readonly level:number;readonly label:string;readonly parentKey:string|null;readonly catalogId:string|null;readonly expandable:boolean;readonly action:TAction}
 export interface CatalogOutlineEntry {readonly key:string;readonly kind:'project'|'tag'|'group';readonly id:string;readonly level:number;readonly label:string;readonly parentKey:string|null;readonly catalogId:string|null;readonly expandable:boolean}
 export type OutlineEntry<TAction=NavigationAction> = ActionOutlineEntry<TAction>|CatalogOutlineEntry;
@@ -22,7 +23,7 @@ function membershipIndex(actions:readonly NavigationAction[],kind:'project'|'tag
 /** Catalog membership is direct; containment affects indentation only inside a membership. */
 export function createCatalogTreeModel(){
  function outline(snapshot:NavigationSnapshot,view:'projects'|'tags',filter:NavigationFilter,collapsed:readonly string[]=[],revealId:string|null=null){
-  const kind=view==='projects'?'project':'tag',catalog=[...(view==='projects'?snapshot.projects||[]:snapshot.tags||[])].map(record=>{if(!Number.isSafeInteger(record.order)||record.order<0)throw Error('Catalog order is invalid.');return record;}).sort((a,b)=>(a.order-b.order)||(a.name<b.name?-1:a.name>b.name?1:0)||(a.id<b.id?-1:a.id>b.id?1:0));
+  const kind=view==='projects'?'project':'tag',catalog=[...(view==='projects'?snapshot.projects||[]:snapshot.tags||[])].map(record=>{if(!Number.isSafeInteger(catalogRank(record))||catalogRank(record)<0)throw Error('Catalog order is invalid.');return record;}).sort((a,b)=>(catalogRank(a)-catalogRank(b))||(catalogLabel(a)<catalogLabel(b)?-1:catalogLabel(a)>catalogLabel(b)?1:0)||(a.id<b.id?-1:a.id>b.id?1:0));
   const byId=catalogIndex(catalog),childrenByParent=catalogChildren(catalog),eligible=snapshot.actions.filter(action=>action.id===revealId||(!Object.hasOwn(filter,'statuses')||filter.statuses!.includes(action.status))&&(!Object.hasOwn(filter,'is_deferred')||Boolean(action.is_deferred)===filter.is_deferred));
   const memberships=membershipIndex(eligible,kind),entries:OutlineEntry[]=[],visited=new Set<string>();
   const members=(id:string|null)=>memberships.get(membershipKey(id));
@@ -34,7 +35,7 @@ export function createCatalogTreeModel(){
   }
   function node(record:NavigationCatalog,level:number,parentKey:string|null){
    if(visited.has(record.id))return;visited.add(record.id);const key=kind+':'+record.id,children=childrenByParent.get(record.id)||[],membership=members(record.id);
-   entries.push({key,kind,id:record.id,level,label:record.name||'Untitled '+kind,parentKey,catalogId:record.id,expandable:Boolean(children.length||membership?.rows.length)});
+   entries.push({key,kind,id:record.id,level,label:catalogLabel(record)||'Untitled '+kind,parentKey,catalogId:record.id,expandable:Boolean(children.length||membership?.rows.length)});
    if(collapsed.includes(key))return;actions(record.id,level+1,key);for(const child of children)node(child,level+1,key);
   }
   for(const record of catalog)if(!record.parent_id||!byId.has(record.parent_id))node(record,0,null);
@@ -47,7 +48,7 @@ export function createCatalogTreeModel(){
   for(const group of groups){if(group===null){open.add(kind+':none');continue;}let node=byId.get(group);while(node&&!open.has(kind+':'+node.id)){open.add(kind+':'+node.id);node=byId.get(node.parent_id||'');}}
   return collapsed.filter(key=>!open.has(key));
  }
- function label(catalog:readonly NavigationCatalog[],id:string,kind:'project'|'tag',prepared?:Map<string,NavigationCatalog>){const parts:string[]=[],seen=new Set<string>(),byId=prepared||catalogIndex(catalog);let node=byId.get(id);while(node&&!seen.has(node.id)){seen.add(node.id);parts.unshift(node.name||'Untitled '+kind);node=byId.get(node.parent_id||'');}return parts.join(' / ');}
+ function label(catalog:readonly NavigationCatalog[],id:string,kind:'project'|'tag',prepared?:Map<string,NavigationCatalog>){const parts:string[]=[],seen=new Set<string>(),byId=prepared||catalogIndex(catalog);let node=byId.get(id);while(node&&!seen.has(node.id)){seen.add(node.id);parts.unshift(catalogLabel(node)||'Untitled '+kind);node=byId.get(node.parent_id||'');}return parts.join(' / ');}
  function range(anchor:string|null,key:string,entries:readonly OutlineEntry[],shift:boolean){const visible=entries.filter(entry=>entry.kind==='action').map(entry=>entry.key),positions=new Map(visible.map((value,index)=>[value,index]));if(!positions.has(key))return {keys:[] as string[],anchor:null};const a=anchor?positions.get(anchor):undefined,b=positions.get(key);if(shift&&a!==undefined&&b!==undefined)return {keys:visible.slice(Math.min(a,b),Math.max(a,b)+1),anchor};return {keys:[key],anchor:key};}
  return {outline,range,label,reveal,index:catalogIndex};
 }
