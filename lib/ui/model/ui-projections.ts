@@ -1,4 +1,5 @@
 import type {DatePair} from './date-input';
+import {catalogLabel,catalogName} from './catalog-fields';
 import type {Draft,DraftAction} from './drafts';
 import type {CatalogRecord,CatalogDraft} from './catalog-drafts';
 import {savedValue} from './autosave';
@@ -53,8 +54,8 @@ const conflictLabels:Readonly<Record<string,string>>={
 export function projectSavedComparison(fields:readonly string[],action:Omit<DraftAction,'status'>&{status?:string}|null|undefined,projects:readonly (CatalogRecord&{path?:string})[],tags:readonly (CatalogRecord&{path?:string})[],formatInstant?:(value:string)=>string):string {
  if(!action)return '';
  const displayValue=(field:string,value:unknown):string=>{
-  if(field==='project_id')return projects.find(item=>item.id===value)?.path||projects.find(item=>item.id===value)?.name||'Unassigned';
-  if(field==='tag_ids')return (Array.isArray(value)?[...value].sort():[]).map(id=>tags.find(item=>item.id===id)?.path||tags.find(item=>item.id===id)?.name||'Unavailable tag').join(', ');
+  if(field==='project_id')return projects.find(item=>item.id===value)?.path||catalogName(projects.find(item=>item.id===value),'Unassigned');
+  if(field==='tag_ids')return (Array.isArray(value)?[...value].sort():[]).map(id=>tags.find(item=>item.id===id)?.path||catalogName(tags.find(item=>item.id===id),'Unavailable tag')).join(', ');
   if(['due_at','deferDate','deferUntil'].includes(field)&&typeof value==='string'&&value&&formatInstant)return formatInstant(value);
   return value==null||value===''?'Empty':String(value);
  };
@@ -70,10 +71,9 @@ export type RowBadgeTone='attention'|'accent'|'muted';
 export interface RowBadge {text:string;icon?:string;tone?:RowBadgeTone;iconOnly?:boolean;prefix?:string}
 export interface ProjectedActionRow {title:string;accessibleTitle:string;badges:RowBadge[];signature:string;batchSelected:boolean;active:boolean}
 
-export function projectActionRow(input:{entry:{key:string;level:number;parentKey?:string|null;catalogId?:string|null};action:UiActionRecord;actions:readonly UiActionRecord[];draft?:Draft;tree:boolean;flat?:boolean;visibleActionIds:readonly string[];batchSelected:boolean;active:boolean;formattedDue:string;collaboration?:Readonly<{icon:string;tone:'attention'|'accent'|'muted';label:string}>|null}):ProjectedActionRow {
- const {entry,action,actions,draft}=input,parentVisible=Boolean(action.parent_id&&input.visibleActionIds.includes(action.parent_id)),parent=input.flat?actions.find(row=>row.id===action.parent_id):parentVisible?undefined:actions.find(row=>row.id===action.parent_id),badges:ProjectedActionRow['badges']=[],collaboration=input.collaboration??null;
+export function projectActionRow(input:{entry:{key:string;level:number;parentKey?:string|null;catalogId?:string|null};action:UiActionRecord;actions:readonly UiActionRecord[];draft?:Draft;tree:boolean;flat?:boolean;visibleActionIds:readonly string[];batchSelected:boolean;active:boolean;formattedDue:string}):ProjectedActionRow {
+ const {entry,action,actions,draft}=input,parentVisible=Boolean(action.parent_id&&input.visibleActionIds.includes(action.parent_id)),parent=input.flat?actions.find(row=>row.id===action.parent_id):parentVisible?undefined:actions.find(row=>row.id===action.parent_id),badges:ProjectedActionRow['badges']=[];
  const parentListed=input.tree?Boolean(action.parent_id&&entry.parentKey?.endsWith(':action:'+action.parent_id)):!input.flat&&parentVisible;
- if(collaboration)badges.push({text:collaboration.label,icon:collaboration.icon,tone:collaboration.tone,iconOnly:true});
  if(action.status==='on-hold')badges.push({text:'Waiting',icon:'waiting',iconOnly:true});
  if(action.status==='dropped')badges.push({text:'Dropped',icon:'cancelled',iconOnly:true});
  if(action.status==='completed')badges.push({text:'Done',icon:'completed',iconOnly:true});
@@ -82,7 +82,7 @@ export function projectActionRow(input:{entry:{key:string;level:number;parentKey
  if(action.parent_id&&!parentListed&&parent?.title)badges.push({text:'In '+displayTitle(parent.title),tone:'muted'});
  if(action.project_path)badges.push({text:action.project_path,tone:'muted'});
  if(action.tags?.length)badges.push({text:action.tags.map(tag=>tag.path||tag.name||'').filter(Boolean).join(', '),tone:'muted'});
- return {title:displayTitle(draft?.title??action.title),accessibleTitle:displayTitle(action.title),badges,signature:JSON.stringify([collaboration,entry.key,entry.level,input.tree,input.flat,action.id,action.title,action.status,action.parent_id,action.flagged,entry.parentKey??null,parentVisible,parent?.title||'',action.defer_reasons,action.due_at,input.formattedDue,action.project_path,action.tags,draft?.title,input.batchSelected,input.active]),batchSelected:input.batchSelected,active:input.active};
+ return {title:displayTitle(draft?.title??action.title),accessibleTitle:displayTitle(action.title),badges,signature:JSON.stringify([entry.key,entry.level,input.tree,input.flat,action.id,action.title,action.status,action.parent_id,action.flagged,entry.parentKey??null,parentVisible,parent?.title||'',action.defer_reasons,action.due_at,input.formattedDue,action.project_path,action.tags,draft?.title,input.batchSelected,input.active]),batchSelected:input.batchSelected,active:input.active};
 }
 
 export function projectCatalogRow(input:{entry:{key:string;kind:string;id:string;level:number;label:string;expandable:boolean};collapsed:readonly string[];draft?:CatalogDraft;selected:boolean;batchSelected?:boolean}):{signature:string;title:string;collapsed:boolean;selected:boolean;batchSelected:boolean} {
@@ -91,7 +91,7 @@ export function projectCatalogRow(input:{entry:{key:string;kind:string;id:string
 
 function catalogPath(catalog:readonly (CatalogRecord&{path?:string})[],id:string,kind:'project'|'tag'):string {
  const byId=new Map(catalog.map(item=>[item.id,item]));const parts:string[]=[],seen=new Set<string>();let node=byId.get(id);
- while(node&&!seen.has(node.id)){seen.add(node.id);parts.unshift(node.name||'Untitled '+kind);node=node.parent_id?byId.get(node.parent_id):undefined;}
+ while(node&&!seen.has(node.id)){seen.add(node.id);parts.unshift(catalogName(node,'Untitled '+kind));node=node.parent_id?byId.get(node.parent_id):undefined;}
  return parts.join(' / ');
 }
 
@@ -122,14 +122,14 @@ export function projectCatalogInspector(input:{kind:'project'|'tag';id:string;te
  const {kind,draft,record}=input,inline=Boolean(input.error)&&Object.values(input.validation).includes(input.error!);
  const parent=record?.parent_id?input.nodes.find(item=>item.id===record.parent_id):undefined;
  const savedCompare=input.conflicts.map(field=>{const value=record?.[field as keyof CatalogRecord];return 'Saved '+field+': '+(value==null||value===''?'Empty':String(value));}).join('\n');
- const parentText=record?.parent_id?'Parent: '+(parent?.path||parent?.name||'Unavailable'):'Top level';
+ const parentText=record?.parent_id?'Parent: '+(parent?.path||catalogName(parent,'Unavailable')):'Top level';
  const missingMessage='This '+kind+' is no longer available. Your edits are retained.';
  const errors=input.validation;
  return {kind,temporary:input.temporary,exists:Boolean(record),...(draft?{draft:{name:draft.name,description:draft.description}}:{}),missingMessage,parentText,nameErrorText:errors.name||'',descriptionErrorText:errors.description||'',conflict:Boolean(input.conflicts.length),problemText:input.conflicts.length||inline?'':input.error||'',savedCompare,showRetry:Boolean(input.error)&&!input.conflicts.length&&!input.unknown,retryDisabled:input.busy||input.recoveryRequired};
 }
 
-export function projectPickerOptions(kind:'project'|'tag',items:readonly {id:string;name:string}[],records:readonly (CatalogRecord&{path?:string})[],draft:Draft|undefined,index:number):{id:string;label:string;selected:boolean;active:boolean;focusKey:string}[] {
- return items.map((item,position)=>({id:item.id,label:!item.id&&kind==='project'?'Unassigned':records.find(record=>record.id===item.id)?catalogPath(records,item.id,kind):item.name,selected:kind==='project'?(draft?.project_id||'')===item.id:Boolean(draft?.tag_ids.includes(item.id)),active:position===index,focusKey:'picker:'+kind+':'+item.id}));
+export function projectPickerOptions(kind:'project'|'tag',items:readonly {id:string;title?:string;name?:string}[],records:readonly (CatalogRecord&{path?:string})[],draft:Draft|undefined,index:number):{id:string;label:string;selected:boolean;active:boolean;focusKey:string}[] {
+ return items.map((item,position)=>({id:item.id,label:!item.id&&kind==='project'?'Unassigned':records.find(record=>record.id===item.id)?catalogPath(records,item.id,kind):catalogLabel(item),selected:kind==='project'?(draft?.project_id||'')===item.id:Boolean(draft?.tag_ids.includes(item.id)),active:position===index,focusKey:'picker:'+kind+':'+item.id}));
 }
 
 export function projectMoveDestinations(actions:readonly UiActionRecord[],drafts:Readonly<Record<string,Draft>>):{id:string;label:string}[] {
@@ -137,5 +137,5 @@ export function projectMoveDestinations(actions:readonly UiActionRecord[],drafts
 }
 
 export function projectCatalogMoveDestinations(nodes:readonly (CatalogRecord&{path?:string})[]):{id:string;label:string}[] {
- return nodes.map(node=>({id:node.id,label:node.path||node.name}));
+ return nodes.map(node=>({id:node.id,label:node.path||catalogLabel(node)}));
 }

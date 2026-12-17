@@ -1,18 +1,23 @@
-import type {CollaborationHistory,CollaborationProposal} from '../../data/types';
+import type {Item,ItemPerspective,ItemTagAssignment,Tag} from '../../data/types';
 import type {CatalogDraft} from './catalog-drafts';
-import type {DraftAction, Drafts, DraftValues} from './drafts';
+import type {Drafts, DraftValues} from './drafts';
 import type {UiInteractionState} from './interaction';
 import type {MovePayload} from './movement';
 import type {TransientRecord} from './transient-create';
 import type {OutlineProjection} from './outline';
 
 export interface UiResult {
- collaboration_id?:string;
  operationId?:string;
  changedIds?:readonly string[];
  resolved?:{actions?:{id:string}[];project?:{id:string;created:boolean};tag?:{id:string;created:boolean}};
 }
-export interface UiSnapshot {revision:number;actions:DraftAction[];result?:UiResult;[key:string]:unknown}
+/** An Action is an Item of type `action`, with the derived display fields the projection adds. */
+export type UiActionRow=Item&{is_deferred:boolean;view:'normal'|'deferred'|'completed'|'cancelled';defer_reasons:{id:string;title:string;until:string;ancestor:boolean}[];project_path:string|null;tags:{id:string;name:string;path:string|null}[]};
+/** A project is an Item of type `project`: its title, rank in `project_order` and its slash-joined path. */
+export type UiProjectRow=Item&{path:string|null};
+export type UiTagRow=Tag&{path:string|null};
+/** The widget's read: Items partitioned by type, with the Tags, assignments and Views of the same revision. */
+export interface UiSnapshot {revision:number;actions:UiActionRow[];projects:UiProjectRow[];tags:UiTagRow[];assignments:readonly ItemTagAssignment[];perspectives:readonly ItemPerspective[];list_scopes:Record<string,string[]>;result?:UiResult;retrieved_at:string;[key:string]:unknown}
 export interface UiPreview {expectedRevision:number;kind:string;payload:Record<string,unknown>;[key:string]:unknown}
 export type ReadStatus = 'idle'|'refreshing'|'ready'|'error';
 export interface FeedbackTarget {kind:'action'|'project'|'tag';id:string}
@@ -24,11 +29,6 @@ export interface UiState {
  advisoryNotice:AdvisoryNotice|null;
  pendingUndo:string|null;
  recoveryOpen:boolean;
- collaborationEdits:Record<string,{version:number;proposal:CollaborationProposal}>;
- collaborationOutcomes:Record<string,string>;
- collaborationDrafts:Record<string,string>;
- collaborationHistory:Record<string,readonly CollaborationHistory[]>;
- collaborationShowAll:boolean;
  interaction:UiInteractionState;
  outline:OutlineProjection|null;
  transients:Record<string,TransientRecord>;

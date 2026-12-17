@@ -45,9 +45,10 @@ await build({
   legalComments: 'eof',
   stdin: {
     contents: `
-      import { createItemWorker } from './lib/server/worker/entry.ts';
+      import { createItemWorker as create } from './lib/server/worker/entry.ts';
       import { widgetHtml } from './lib/widget.ts';
-      export default createItemWorker({ itemAppHtml: widgetHtml });
+      export const createItemWorker = options => create({ ...options, itemAppHtml: widgetHtml });
+      export default createItemWorker();
     `,
     sourcefile: 'item-worker-build.mjs',
     resolveDir: root,

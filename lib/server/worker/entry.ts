@@ -2,7 +2,7 @@ import type { JWTVerifyGetKey } from 'jose';
 import { bindItemStore, readItemCredential } from '../../adapters/d1/item-store';
 import { createItemService, itemPreviewTool, itemWriteTools } from '../../application/item-service';
 import { ActionError, exact, fail, object } from '../../domain/values';
-import { encodeChangeCursor } from '../../data/model/cursor-token';
+import { encodeChangeCursor } from '../../domain/cursor-token';
 import { requireApprovedOrigin, readGuardedJson } from '../../http/request-guard';
 import { dispatchItemMcp } from '../../mcp/item-dispatcher';
 import { itemSse } from './item-sse';

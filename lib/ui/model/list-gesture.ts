@@ -1,6 +1,6 @@
-export type SwipeAllowance = Readonly<{finish: boolean; ask: boolean}>;
-export type SwipeSide = 'finish' | 'ask';
-export type SwipeChoice = 'done' | 'drop' | 'ask';
+export type SwipeAllowance = Readonly<{finish: boolean}>;
+export type SwipeSide = 'finish';
+export type SwipeChoice = 'done' | 'drop';
 
 export const LIST_GESTURE_SLOP = 10;
 export const LIST_HOLD_DELAY = 500;
@@ -10,7 +10,6 @@ export const LIST_PULL_THRESHOLD = 64;
 function swipeChoice(dx: number, width: number, allowed: SwipeAllowance): Readonly<{offset: number; side: SwipeSide | null; choice: SwipeChoice | null}> {
   const near = Math.max(64, width * 0.25), far = Math.max(near + 72, width * 0.55);
   if (dx > 0 && allowed.finish) return {offset: Math.min(dx, width), side: 'finish', choice: dx >= far ? 'drop' : dx >= near ? 'done' : null};
-  if (dx < 0 && allowed.ask) return {offset: Math.max(dx, -width * 0.6), side: 'ask', choice: -dx >= near ? 'ask' : null};
   return {offset: Math.sign(dx) * Math.min(Math.abs(dx) * 0.2, 16), side: null, choice: null};
 }
 

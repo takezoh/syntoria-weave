@@ -3,7 +3,7 @@ import {createToolClient} from '../../lib/ui/effects/tool-client.ts';
 test('tool client waits for initialize and exposes structured snapshot',async()=>{
  let initialize;const ready=new Promise(resolve=>initialize=resolve);const calls=[];
  const call=createToolClient({request:async(...args)=>{calls.push(args);return {structuredContent:{revision:3}}}},ready);
- const result=call('list_actions',{});await Promise.resolve();assert.equal(calls.length,0);initialize();assert.deepEqual(await result,{revision:3});assert.deepEqual(calls,[['tools/call',{name:'list_actions',arguments:{}}]]);
+ const result=call('read_items',{});await Promise.resolve();assert.equal(calls.length,0);initialize();assert.deepEqual(await result,{revision:3});assert.deepEqual(calls,[['tools/call',{name:'read_items',arguments:{}}]]);
 });
 test('tool client preserves definite domain rejection and treats missing classification as unknown',async()=>{
  for(const [response,code] of [[{isError:true,structuredContent:{error:{message:'revision changed',code:'revision_conflict'}}},'revision_conflict'],[{isError:true,content:[{type:'text',text:'gateway failed'}]},'outcome_unknown']]){

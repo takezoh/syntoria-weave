@@ -1,17 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {actionCallForUser} from '../helpers/user-composition.mjs';
-import {memoryActionStore} from '../helpers/memory-action-store.mjs';
+import {createItemUiCall} from '../helpers/item-ui-call.mjs';
 
-const now='2026-10-03T00:00:00Z';
 const uuid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 
 async function exercise(mode,{stale=false,invalid=false,undoConflict=false}={}){
- const store=memoryActionStore(),user='move-parity';let recordId=300,operationId=20;
- const ports={store,clock:()=>now,newId:()=>uuid(recordId++)};
- const call=(name,args)=>actionCallForUser(ports,user,name,args);
+ const {call}=await createItemUiCall({});let operationId=20;
+ // The read time is not part of the state under comparison.
+ const readStable=async()=>({...await call('read_items'),retrieved_at:null});
  async function apply(kind,payload){
-  const current=await store.readSnapshot(user);
+  const current=await readStable();
   return call('apply_change',{schemaVersion:2,operationId:uuid(operationId++),expectedRevision:current.revision,kind,payload});
  }
  const parent=(await apply('add',{title:'Bundle parent'})).result.resolved.actions[0].id;
@@ -20,7 +18,7 @@ async function exercise(mode,{stale=false,invalid=false,undoConflict=false}={}){
  const hidden=(await apply('add',{title:'Completed hidden sibling',parent_id:target})).result.resolved.actions[0].id;
  await apply('status',{id:hidden,status:'completed'});
  const sibling=(await apply('add',{title:'Visible sibling',parent_id:target})).result.resolved.actions[0].id;
- const initial=await store.readSnapshot(user);
+ const initial=await readStable();
  const payload=invalid
   ?{ids:[parent],placement:'inside',anchor_id:child}
   :{ids:[parent],placement:'inside',anchor_id:target};
@@ -31,7 +29,7 @@ async function exercise(mode,{stale=false,invalid=false,undoConflict=false}={}){
   const rejection=await captureError(()=>mode==='direct'
    ?call('apply_change',args)
    :call('preview_change',{expectedRevision,kind:'action_move',payload}));
-  return {rejection,snapshot:await store.readSnapshot(user)};
+  return {rejection,snapshot:await readStable()};
  }
  let sent=args;
  if(mode==='preview'){
@@ -44,17 +42,17 @@ async function exercise(mode,{stale=false,invalid=false,undoConflict=false}={}){
  const changedInput=await captureError(()=>call('apply_change',{
   ...sent,payload:{ids:[parent],placement:'root'},
  }));
- const afterMove=await store.readSnapshot(user);
+ const afterMove=await readStable();
  let externalCorrection=null;
  if(undoConflict)externalCorrection=await apply('edit',{id:parent,title:'External correction'});
- const beforeUndo=await store.readSnapshot(user);
+ const beforeUndo=await readStable();
  let undo=null,undoError=null;
  try{
   undo=await call('undo_change',{schemaVersion:2,operationId:uuid(901),expectedRevision:beforeUndo.revision,undoOf:moveId});
  }catch(error){undoError=error.code||error.name;}
  return {
   moved,replay,receipt,changedInput,afterMove,externalCorrection,undo,undoError,
-  final:await store.readSnapshot(user),ids:{parent,child,target,hidden,sibling},
+  final:await readStable(),ids:{parent,child,target,hidden,sibling},
  };
 }
 
@@ -63,8 +61,8 @@ test('direct action_move matches preview-plus-apply for results, validation, rec
  assert.deepEqual(direct.moved,reviewed.moved);
  assert.deepEqual(direct.replay,reviewed.replay);
  assert.deepEqual(direct.receipt,reviewed.receipt);
- assert.equal(direct.changedInput,'idempotency_conflict');
- assert.equal(reviewed.changedInput,'idempotency_conflict');
+ assert.equal(direct.changedInput,'operation_id_reused');
+ assert.equal(reviewed.changedInput,'operation_id_reused');
  assert.deepEqual(direct.afterMove,reviewed.afterMove);
  const {parent,child,target,hidden,sibling}=direct.ids;
  assert.equal(direct.afterMove.actions.find(row=>row.id===parent).parent_id,target);

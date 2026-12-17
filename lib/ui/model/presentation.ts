@@ -31,6 +31,7 @@ export function errorMessage(code:unknown):string {
   revision_conflict:'Actions changed elsewhere. Your edits are retained. Refresh and review the latest values before saving.',
   conflict:'Actions changed elsewhere. Your edits are retained. Refresh and review the latest values before saving.',
   idempotency_conflict:'This request ID was already used with different input. Keep the original request; refresh and review before making a new change.',
+  operation_id_reused:'This request ID was already used with different input. Keep the original request; refresh and review before making a new change.',
   undo_conflict:'This action changed after the original save. Undo cannot overwrite those changes. Refresh to review the latest values.',
   not_found:'The action or saved history is no longer available. Your edits are retained. Refresh to check the latest state.',
   invalid_input:'Check the entered values. Order must be a nonnegative whole number, and dates must include a valid timezone where requested.',

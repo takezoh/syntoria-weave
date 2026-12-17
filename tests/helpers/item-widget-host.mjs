@@ -15,12 +15,12 @@ export function itemRow(action, type = 'action') {
     project_id: type === 'action' ? (action.project_id ?? null) : null, due_at: action.due_at ?? null, defer_until: action.defer_until ?? null,
     flagged: action.flagged === true, notes: action.notes ?? '', metadata: action.metadata ?? '', order: type === 'action' ? (action.order ?? 0) : 0,
     project_order: type === 'project' ? (action.order ?? 0) : null, description: action.description ?? '', revision: action.revision ?? 1,
-    created_at: action.created_at ?? at, updated_at: action.updated_at ?? at, provenance: {created_by: null, updated_by: null},
+    created_at: action.created_at ?? at, updated_at: action.updated_at ?? at, provenance: {created_by: action.created_by ?? null, updated_by: action.updated_by ?? null},
   };
 }
 
 // Saved views carry no ordering field in the Item store; fixtures may still spell one.
-const withoutOrder = ({order, ...definition}) => definition;
+const withoutOrder = definition => Object.fromEntries(Object.entries(definition).filter(([key]) => key !== 'order'));
 
 /** Derives the Item rows a record-shaped fixture stands for. */
 export function fixtureChanges(state) {

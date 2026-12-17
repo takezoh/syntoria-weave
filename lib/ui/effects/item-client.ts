@@ -1,12 +1,10 @@
 import type {HostPort} from '../ports';
-import type {UiResult, UiSnapshot} from '../model/types';
-import {
-  PREVIEW_ITEM_ID, changeArguments, operationStatusResult, planItemWrite, previewResult, receiptResult, recentChangePage, resolvedOnlyResult,
-  toUiSnapshot, toWireSnapshot, type ItemChangesPage, type ItemOperationLookup, type ItemWireRead, type ItemWireChange,
-} from '../model/item-wire';
+import type {UiPreview, UiResult, UiSnapshot} from '../model/types';
+import {PREVIEW_ITEM_ID, changeArguments, planItemWrite} from '../model/item-changes';
+import {changeFeedPage, operationStatusResult, previewResult, receiptResult, resolvedOnlyResult, type ChangeFeedPage, type ItemChangesPage, type ItemOperationLookup, type ItemReceipt} from '../model/item-receipts';
+import {projectItemSnapshot, type Item, type ItemPerspective, type ItemRead, type ItemTagAssignment, type Tag} from '../model/item-projection';
 import {createToolClient} from './tool-client';
-import type {Item, ItemReceipt} from '../../data/types';
-import {decodeChangeCursor, encodeChangeCursor} from '../../data/model/cursor-token';
+import {decodeChangeCursor, encodeChangeCursor} from '../../domain/cursor-token';
 
 const PAGE_LIMIT = 50;
 const READ_ATTEMPTS = 3;
@@ -28,13 +26,15 @@ function failure(code: string, message: string): Error {
 }
 
 /**
- * Connects the widget's tool names to the Item tools. Writes and reads stay on the Item store;
- * the widget's record view is rebuilt from a fresh snapshot after each confirmed change.
+ * Connects the widget's commands to the Item tools. This is an effect adapter only: it reads and writes
+ * Items as the Item store returns them, and the widget's rows are derived by the pure projection.
  */
-export function createItemToolClient(host: HostPort, ready: Promise<unknown>, presentError?: (code: unknown) => string) {
+/** The clock is an effect injected at this entry point; it stamps reads and decides which Items count as deferred now. */
+export function createItemToolClient(host: HostPort, ready: Promise<unknown>, presentError?: (code: unknown) => string, clock: () => string = () => new Date().toISOString()) {
   const item: Call = createToolClient(host, ready, presentError) as Call;
   /** Exact change arguments of each write this client has sent, keyed by operation ID. */
-  const plannedWrites = new Map<string, Record<string, unknown>>();
+  // The request each operation ID was first planned from, with its exact changes, for identical replay.
+  const plannedWrites = new Map<string, {request: string; changes: Record<string, unknown>}>();
 
   /** The head and change cursor of the latest Item read, so a history read need not request the head again. */
   let lastHead: {revision: number; change_cursor: string} | null = null;
@@ -56,12 +56,12 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
     return {revision, items, cursor};
   }
 
-  /** One consistent read: the Items, Tags and Views must share a revision, or the read is retried. */
-  async function readWire(): Promise<ItemWireRead> {
+  /** One consistent read: Items, Tags, assignments and Views must share a revision, or the read is retried. */
+  async function readWire(): Promise<ItemRead> {
     for (let attempt = 1; ; attempt++) {
       const first = await readItems();
-      const catalog = await item('list_item_tags', {}) as {tags: ItemWireRead['tags']; assignments: ItemWireRead['assignments']; revision: number};
-      const views = await item('list_item_perspectives', {}) as {perspectives: ItemWireRead['perspectives']};
+      const catalog = await item('list_item_tags', {}) as {tags: Tag[]; assignments: ItemTagAssignment[]; revision: number};
+      const views = await item('list_item_perspectives', {}) as {perspectives: ItemPerspective[]};
       if (first.revision === catalog.revision) {
         return {revision: first.revision, items: first.items, tags: catalog.tags, assignments: catalog.assignments, perspectives: views.perspectives};
       }
@@ -106,24 +106,24 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
   }
 
   async function snapshot(now: () => string, result: UiResult | null = null): Promise<UiSnapshot> {
-    const wire = await readWire();
-    return toUiSnapshot(toWireSnapshot(wire), now(), result);
+    return projectItemSnapshot(await readWire(), now(), result ?? undefined);
   }
 
   return async function call(name: string, args: unknown): Promise<unknown> {
     const input = (args ?? {}) as Record<string, unknown>;
-    const now = () => new Date().toISOString();
+    const now = clock;
     switch (name) {
-      case 'list_actions': return snapshot(now);
+      case 'read_items': return snapshot(now);
       case 'preview_change': {
         const kind = String(input.kind);
         const payload = input.payload as Record<string, unknown>;
-        const plan = planItemWrite(kind, payload, toWireSnapshot(await readWire()), PREVIEW_ITEM_ID);
-        if (plan.changes.length) await item('preview_item_change', {schemaVersion: 2, expected_revision: input.expectedRevision, ...changeArguments(plan.changes)});
-        return previewResult(input.expectedRevision as number, kind, payload);
+        const plan = planItemWrite(kind, payload, projectItemSnapshot(await readWire(), now()), PREVIEW_ITEM_ID);
+        const warnings = plan.changes.length
+          ? (await item('preview_item_change', {schemaVersion: 2, expected_revision: input.expectedRevision, ...changeArguments(plan.changes)}) as {warnings: {id: string; due_at: string}[]}).warnings
+          : [];
+        return previewResult(input.expectedRevision as number, kind, payload, warnings) satisfies UiPreview;
       }
       case 'apply_change':
-      case 'add_action':
       case 'undo_change': return write(name, input, now);
       case 'operation_status': {
         const lookup = await item('get_item_operation', {operation_id: input.operationId}) as ItemOperationLookup;
@@ -131,12 +131,9 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
       }
       case 'list_recent_changes': {
         const before = input.before_revision === undefined ? null : input.before_revision as number;
-        const limit = input.limit as number;
         const read = await readHistory();
-        return recentChangePage(read.receipts, read.head, before, limit);
+        return changeFeedPage(read.receipts, read.head, before, input.limit as number) satisfies ChangeFeedPage;
       }
-      case 'get_collaboration':
-        throw failure('unavailable', 'Collaboration records are not part of the Item store.');
       default: throw failure('invalid_input', 'This operation is not supported.');
     }
   };
@@ -148,25 +145,26 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
       }) as ItemReceipt;
       return snapshot(now, receiptResult(receipt));
     }
-    const operationId = String(name === 'add_action' ? input.request_id : input.operationId);
-    const expected = name === 'add_action' ? input.expected_revision : input.expectedRevision;
-    const kind = name === 'add_action' ? 'add' : String(input.kind);
-    const payload = name === 'add_action' ? {title: input.title} : input.payload as Record<string, unknown>;
+    const operationId = String(input.operationId);
+    const expected = input.expectedRevision;
     // A retried operation replays the exact changes it first sent: re-planning against newer state would change the input.
+    const kind = String(input.kind);
+    const payload = input.payload as Record<string, unknown>;
+    const request = JSON.stringify({kind, payload});
     const retained = plannedWrites.get(operationId);
     if (retained) {
-      const receipt = await item('apply_item_change', {schemaVersion: 2, operation_id: operationId, expected_revision: expected, ...retained}) as ItemReceipt;
+      // Different input under a used operation ID is rejected, as the service would; it is never replayed silently.
+      if (retained.request !== request) throw failure('operation_id_reused', 'This operation ID was used with a different request.');
+      const receipt = await item('apply_item_change', {schemaVersion: 2, operation_id: operationId, expected_revision: expected, ...retained.changes}) as ItemReceipt;
       return snapshot(now, receiptResult(receipt));
     }
-    const wire = toWireSnapshot(await readWire());
-    const plan = planItemWrite(kind, payload, wire, await deriveCreatedId(operationId));
-    if (!plan.changes.length) return snapshot(now, resolvedOnlyResult(operationId, plan));
-    const changeArgs = changeArguments(plan.changes as ItemWireChange[]);
-    plannedWrites.set(operationId, changeArgs);
+    const plan = planItemWrite(kind, payload, projectItemSnapshot(await readWire(), now()), await deriveCreatedId(operationId));
+    if (!plan.changes.length) return snapshot(now, resolvedOnlyResult(operationId, plan.resolved));
+    const changeArgs = changeArguments(plan.changes);
+    plannedWrites.set(operationId, {request, changes: changeArgs});
     const receipt = await item('apply_item_change', {
       schemaVersion: 2, operation_id: operationId, expected_revision: expected, ...changeArgs,
     }) as ItemReceipt;
     return snapshot(now, receiptResult(receipt));
   }
 }
-

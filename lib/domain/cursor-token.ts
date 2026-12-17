@@ -1,4 +1,4 @@
-import { fail } from '../../domain/values';
+import { fail } from './values';
 
 export const MAX_CHANGE_CURSOR_LENGTH = 512;
 

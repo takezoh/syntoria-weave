@@ -1,8 +1,8 @@
-import { decodeChangeCursor, encodeChangeCursor } from '../data/model/cursor-token';
+import { decodeChangeCursor, encodeChangeCursor } from '../domain/cursor-token';
 import { ActionError, canonical, exact, fail, id, instant, object } from '../domain/values';
-import { evaluateItemPerspective, evaluateItemView, itemDeltaKey, itemType, planItemChanges, planItemUndo } from '../domain/item';
+import { deferBeyondDueWarnings, evaluateItemPerspective, evaluateItemView, itemDeltaKey, itemType, planItemChanges, planItemUndo } from '../domain/item';
 import { assertItemCollectionBudget, MAX_ITEM_CHANGES, MAX_ITEM_RECEIPT_BYTES, serializedItemBytes } from '../domain/item-budget';
-import type { ItemDelta, ItemReceipt, ItemSnapshot } from '../data/types';
+import type { Item, ItemDelta, ItemReceipt, ItemSnapshot } from '../data/types';
 import type { ItemAccess, ItemHead, ItemStore } from './item-ports';
 
 type Dependencies = Readonly<{
@@ -90,7 +90,8 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     const context = contextAt(head, revision);
     const payload = canonical({ name: 'apply_item_change', arguments: { ...args, operation_id: previewOperation } });
     const { changes } = checkedReceipt(previewOperation, null, context, snapshot, planItemChanges(snapshot, inputs, context), payload);
-    return { revision, evaluated_at: context.now, changes };
+    const warnings = deferBeyondDueWarnings(changes.filter(delta => delta.table === 'items' && delta.after !== null).map(delta => delta.after as Item));
+    return { revision, evaluated_at: context.now, changes, warnings };
   }
 
   async function write(name: string, args: Record<string, unknown>) {

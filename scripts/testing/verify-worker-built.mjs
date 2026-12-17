@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -96,10 +96,13 @@ test('built Web and Bot Workers share D1, reject a competing revision, and roll 
   assert.equal((await mf.dispatchFetch(origin + '/mcp')).status, 404);
   assert.equal((await mf.dispatchFetch(botOrigin + '/api/session')).status, 404);
   assert.equal((await workerA.fetch(origin + '/index.html')).status, 401);
-  const asset = await workerA.fetch(origin + '/items.js', { headers: { 'cf-access-jwt-assertion': jwtWeb } });
+  // The Web shell's script is a Worker asset that relays to the Item API; HTML assets are not served by this harness.
+  const shellScript = (await readdir(out + 'assets/assets')).find(name => /^index-.*\.js$/.test(name));
+  assert.ok(shellScript, 'the built Web shell script is present');
+  const asset = await workerA.fetch(origin + '/assets/' + shellScript, { headers: { 'cf-access-jwt-assertion': jwtWeb } });
   assert.equal(asset.status, 200);
   assert.equal(asset.headers.get('cache-control'), 'private, no-store');
-  assert.match(await asset.text(), /get_item_operation/);
+  assert.match(await asset.text(), /\/api\/items/);
   async function rpc(worker, jwt, name, args) {
     const response = await worker.fetch(botOrigin + '/mcp', {
       method: 'POST',

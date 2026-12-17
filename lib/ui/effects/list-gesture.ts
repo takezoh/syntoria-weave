@@ -23,7 +23,7 @@ export interface ListGesturePorts {
   readonly endMove: () => void;
   readonly cancelMove: () => void;
   readonly openMove: (row: ListGestureRow, element: HTMLElement) => void;
-  readonly swipe: (row: ListGestureRow, choice: 'done' | 'drop' | 'ask' | null) => void;
+  readonly swipe: (row: ListGestureRow, choice: 'done' | 'drop' | null) => void;
   readonly suppressClick: () => void;
   readonly timers?: {
     readonly schedule: (callback: () => void, milliseconds: number) => unknown;
@@ -195,7 +195,7 @@ export function installListGesture(document: Document, window: Window, ports: Li
     transition({
       type: 'move', token: state.token, touchId, x, y,
       touchCount, cancelable: event.cancelable, allowed, pullAllowed: ports.pullAllowed(),
-      swipeAllowance: resolvingSwipe && state.row ? ports.swipeAllowance(state.row.id) : {finish: false, ask: false},
+      swipeAllowance: resolvingSwipe && state.row ? ports.swipeAllowance(state.row.id) : {finish: false},
       rowWidth: resolvingSwipe ? activeRow?.getBoundingClientRect().width || window.innerWidth : 0,
     }, event);
   }
@@ -213,7 +213,7 @@ export function installListGesture(document: Document, window: Window, ports: Li
     if (disposed || state.phase === 'idle' || state.source !== source || state.touchId !== touchId) return;
     const token = state.token;
     const resolvingSwipe = state.phase === 'swipe';
-    transition({type: 'end', token, touchId, touchCount, allowed: ports.allowed(), pullAllowed: ports.pullAllowed(), swipeAllowance: resolvingSwipe && state.row ? ports.swipeAllowance(state.row.id) : {finish: false, ask: false}, rowWidth: resolvingSwipe ? activeRow?.getBoundingClientRect().width || window.innerWidth : 0});
+    transition({type: 'end', token, touchId, touchCount, allowed: ports.allowed(), pullAllowed: ports.pullAllowed(), swipeAllowance: resolvingSwipe && state.row ? ports.swipeAllowance(state.row.id) : {finish: false}, rowWidth: resolvingSwipe ? activeRow?.getBoundingClientRect().width || window.innerWidth : 0});
   }
 
   function end(event: TouchEvent): void {

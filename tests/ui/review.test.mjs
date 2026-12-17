@@ -2,15 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {quickDates} from '../../lib/ui/model/date-input.ts';
 import {describeChange,projectChangeFeed,changeNames,changeActor,actorLabel,isUnreviewed,validRecentChangePage} from '../../lib/ui/model/changes.ts';
-import {needsPerson} from '../../lib/ui/model/collaboration.ts';
 import {createChangesController} from '../../lib/ui/application/changes.ts';
 import {createReviewMarkStore} from '../../lib/ui/effects/review-mark.ts';
 
 const uuid=value=>`00000000-0000-4000-8000-${String(value).padStart(12,'0')}`;
-const base={id:uuid(1),title:'Trip',notes:'',metadata:'',revision:1,parent_id:null,project_id:null,status:'active',due_at:null,defer_until:null,order:0,flagged:false,created_at:'2026-10-01T00:00:00.000Z',updated_at:'2026-10-01T00:00:00.000Z'};
-const delta=(actions=[],extra={})=>({actions,projects:[],tags:[],perspectives:[],action_tags:[],...extra});
-const change=(revision,extra={})=>({operation_id:uuid(100+revision),revision_before:revision-1,revision_after:revision,committed_at:'2026-10-29T09:00:00.000Z',undo_of:null,client_id:'client-1',actor_kind:'client',summary:null,client_name:'ChatGPT',changes:delta(),undone_by:null,collaboration_id:null,undo:{status:'available'},...extra});
-const names=changeNames({actions:[{id:uuid(1),title:'Trip'},{id:uuid(2),title:''}],projects:[{id:uuid(9),name:'Kyoto',path:'Travel / Kyoto'}],tags:[{id:uuid(8),name:'calls'}]});
+const base={id:uuid(1),type:'action',title:'Trip',status:'active',parent_id:null,project_id:null,due_at:null,defer_until:null,flagged:false,notes:'',metadata:'',order:0,project_order:null,description:'',revision:1,created_at:'2026-10-01T00:00:00.000Z',updated_at:'2026-10-01T00:00:00.000Z',provenance:{created_by:null,updated_by:null}};
+const project={id:uuid(9),type:'project',title:'Kyoto',status:'active',parent_id:null,project_id:null,due_at:null,defer_until:null,flagged:false,notes:'',metadata:'',order:0,project_order:0,description:'',revision:1,created_at:'2026-10-01T00:00:00.000Z',updated_at:'2026-10-01T00:00:00.000Z',provenance:{created_by:null,updated_by:null}};
+const emptyChanges={actions:[],projects:[],tags:[],assignments:[],perspectives:[]};
+const change=(revision,extra={})=>({operation_id:uuid(100+revision),revision_before:revision-1,revision_after:revision,committed_at:'2026-10-29T09:00:00.000Z',undo_of:null,undone_by:null,actor_kind:'bot',changes:emptyChanges,undo:{status:'available'},...extra});
+const delta=(actions=[],extra={})=>({...emptyChanges,actions,...extra});
+const names=changeNames({actions:[{id:uuid(1),title:'Trip'},{id:uuid(2),title:''}],projects:[{id:uuid(9),title:'Kyoto',path:'Travel / Kyoto'}],tags:[{id:uuid(8),name:'calls'}]});
 const time=value=>'T'+value.slice(0,10);
 
 test('quick dates are tomorrow and the next Monday after the local calendar day',()=>{
@@ -30,25 +31,24 @@ test('change lines describe only persisted before/after values in plain language
  assert.deepEqual(lines({changes:delta([{before:{...base,status:'dropped'},after:base}])}),[['Reopened','Trip','']]);
  assert.deepEqual(lines({changes:delta([{before:base,after:{...base,order:4}}])}),[['Reordered','Trip','']]);
  assert.deepEqual(lines({changes:delta([{before:base,after:{...base,metadata:'x'}}])}),[['Updated app data for','Trip','']]);
- assert.deepEqual(lines({changes:delta([],{action_tags:[{before:null,after:{action_id:uuid(1),tag_id:uuid(8),revision:2}}],projects:[{before:{id:uuid(9),name:'Kyoto'},after:{id:uuid(9),name:'Kyoto trip'}}]})}),[['Tagged','Trip','calls'],['Renamed project','Kyoto trip','was “Kyoto”']]);
+ assert.deepEqual(lines({changes:{...emptyChanges,assignments:[{before:null,after:{item_id:uuid(1),tag_id:uuid(8),revision:2}}],projects:[{before:project,after:{...project,title:'Kyoto trip'}}]}}),[['Tagged','Trip','calls'],['Renamed project','Kyoto trip','was “Kyoto”']]);
  assert.deepEqual(lines({undo_of:uuid(7),changes:delta([{before:{...base,flagged:true},after:base}])}),[['Undid','an earlier save',''],['Unflagged','Trip','']]);
- assert.deepEqual(lines({collaboration_id:uuid(6)}),[['Updated','AI collaboration records','']]);
  assert.deepEqual(lines({changes:delta([{before:null,after:{...base,parent_id:uuid(404)}}])}),[['Added','Trip','inside another action']]);
 });
 
 test('the change feed filters by who made each save, groups by day and explains why Undo is unavailable',()=>{
- const items=[change(5,{summary:'Saved from your message.'}),change(4,{actor_kind:'user',client_name:null,undo:{status:'conflict'}}),change(3,{undo_of:uuid(102),undo:{status:'not_undoable'},committed_at:'2026-10-28T09:00:00.000Z'}),change(2,{undo:{status:'undone'},committed_at:'2026-10-28T08:00:00.000Z'}),change(1,{actor_kind:null,client_id:null,client_name:null,collaboration_id:uuid(6),undo:{status:'not_undoable'},committed_at:'2026-10-28T07:00:00.000Z'})];
+ const items=[change(5),change(4,{actor_kind:'user',undo:{status:'not_undoable'}}),change(3,{undo_of:uuid(102),undo:{status:'not_undoable'},committed_at:'2026-10-28T09:00:00.000Z'}),change(2,{undo:{status:'undone'},committed_at:'2026-10-28T08:00:00.000Z'}),change(1,{undo:{status:'not_undoable'},committed_at:'2026-10-28T07:00:00.000Z'})];
  const before=structuredClone(items);
  const project=extra=>projectChangeFeed({items,filter:'all',reviewedThrough:3,names,formatTime:time,formatClock:value=>value.slice(11,16),dayLabel:value=>value.slice(0,10),pendingUndo:null,blocked:false,...extra});
  const feed=project();
  assert.deepEqual(items,before);
- assert.deepEqual(feed.counts,{all:5,connections:3,you:1});
+ assert.deepEqual(feed.counts,{all:5,connections:4,you:1});
  assert.deepEqual(feed.groups.map(group=>[group.label,group.cards.map(card=>card.revision)]),[['2026-10-29',[5,4]],['2026-10-28',[3,2,1]]]);
  const cards=feed.groups.flatMap(group=>group.cards);
- assert.deepEqual(cards.map(card=>card.actor),[{kind:'connection',label:'AI'},{kind:'you',label:'You'},{kind:'connection',label:'AI'},{kind:'connection',label:'AI'},{kind:'unknown',label:'Unknown source'}]);
+ assert.deepEqual(cards.map(card=>card.actor),[{kind:'connection',label:'AI'},{kind:'you',label:'You'},{kind:'connection',label:'AI'},{kind:'connection',label:'AI'},{kind:'connection',label:'AI'}]);
  assert.deepEqual(cards.map(card=>card.isNew),[true,false,false,false,false]);assert.equal(feed.unreviewed,1);assert.equal(feed.reviewed,true);
- assert.equal(cards[0].summary,'Saved from your message.');assert.equal(cards[0].time,'09:00');
- assert.deepEqual(cards.map(card=>[card.undo.available,card.undo.reason]),[[true,''],[false,'Can’t undo: a later change to the same item would be lost.'],[false,'This save was itself an Undo.'],[false,'Already undone.'],[false,'Collaboration records change through their own decisions.']]);
+ assert.equal(cards[0].time,'09:00');
+ assert.deepEqual(cards.map(card=>[card.undo.available,card.undo.reason]),[[true,''],[false,'This save can’t be undone.'],[false,'This save was itself an Undo.'],[false,'Already undone.'],[false,'This save can’t be undone.']]);
  assert.deepEqual(project({filter:'you'}).groups.flatMap(group=>group.cards).map(card=>card.revision),[4]);
  assert.deepEqual(project({filter:'connections',limit:2}).groups.flatMap(group=>group.cards).map(card=>card.revision),[5,3]);
  assert.deepEqual(project({pendingUndo:items[0].operation_id}).groups[0].cards[0].undo,{available:false,pending:true,reason:'Undoing…'});
@@ -59,19 +59,10 @@ test('the change feed filters by who made each save, groups by day and explains 
  assert.deepEqual([card.lines.length,card.hiddenLines,card.countLabel],[6,2,'8 changes']);
 });
 
-test('actors, review marks, collaboration attention and page validation follow their display contracts',()=>{
- assert.deepEqual(changeActor({actor_kind:'client',client_name:null}),{kind:'connection',label:'AI'});
- assert.equal(actorLabel(null),null);assert.equal(actorLabel({kind:'user',client_id:'web'}),'you');assert.equal(actorLabel({kind:'client',client_id:'c',client_name:'Claude'}),'AI');assert.equal(actorLabel({kind:'client',client_id:'c',client_name:null}),'AI');
- assert.equal(isUnreviewed({actor_kind:'client',revision_after:4},3),true);assert.equal(isUnreviewed({actor_kind:'user',revision_after:4},3),false);assert.equal(isUnreviewed({actor_kind:'client',revision_after:3},3),false);assert.equal(isUnreviewed({actor_kind:'client',revision_after:4},null),false);
- const record=extra=>({decision:'accepted',progress:'not_started',next_actor:'none',outcome:'none',stop_requested:false,...extra});
- assert.equal(needsPerson(record({progress:'waiting',next_actor:'user'}),'active'),true);
- assert.equal(needsPerson(record({progress:'waiting',next_actor:'external'}),'active'),false);
- assert.equal(needsPerson(record({decision:'pending'}),undefined),true);
- assert.equal(needsPerson(record({progress:'reported',outcome:'success'}),'on-hold'),true);
- assert.equal(needsPerson(record({progress:'reported',outcome:'success'}),'completed'),false);
- assert.equal(needsPerson(record({outcome:'unknown',progress:'running'}),'active'),true);
- assert.equal(needsPerson(record({progress:'running'}),'active'),false);
- assert.equal(needsPerson(record({decision:'withdrawn'}),'active'),false);
+test('actors, review marks and page validation follow their display contracts',()=>{
+ assert.deepEqual(changeActor({actor_kind:'bot'}),{kind:'connection',label:'AI'});
+ assert.equal(actorLabel(null),null);assert.equal(actorLabel({kind:'user'}),'you');assert.equal(actorLabel({kind:'bot'}),'AI');
+ assert.equal(isUnreviewed({actor_kind:'bot',revision_after:4},3),true);assert.equal(isUnreviewed({actor_kind:'user',revision_after:4},3),false);assert.equal(isUnreviewed({actor_kind:'bot',revision_after:3},3),false);assert.equal(isUnreviewed({actor_kind:'bot',revision_after:4},null),false);
  assert.equal(validRecentChangePage({head_revision:1,next_before_revision:null,changes:[change(1)]}),true);
  for(const invalid of [null,{head_revision:'1',next_before_revision:null,changes:[]},{head_revision:1,next_before_revision:null,changes:[{...change(1),undo:{status:'maybe'}}]},{head_revision:1,next_before_revision:null,changes:[{...change(1),changes:{actions:[]}}]}])assert.equal(validRecentChangePage(invalid),false);
 });

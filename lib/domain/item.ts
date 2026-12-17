@@ -68,6 +68,13 @@ export function validateItemGraph(items: readonly Item[]) {
   if (ready.length !== items.length) fail('cycle', 'Parent and membership links form a cycle.');
 }
 
+/** Items that a write leaves deferred past their due time; the preview advises before saving. Pure. */
+export function deferBeyondDueWarnings(items: readonly Item[]) {
+  return items.flatMap(item => item.due_at !== null && item.defer_until !== null && Date.parse(item.defer_until) > Date.parse(item.due_at)
+    ? [{id: item.id, due_at: item.due_at}]
+    : []);
+}
+
 export function unfinished(value: ItemStatus) {
   return value === 'active' || value === 'on-hold';
 }
