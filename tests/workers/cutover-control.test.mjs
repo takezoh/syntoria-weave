@@ -29,6 +29,7 @@ const plan = {
   access_issuer: issuer, web_audience: 'web', mcp_audience: 'mcp', owner_id: owner, owner_email: 'owner@example.test', epoch,
 };
 const botRoute = { id: 'c'.repeat(32), zone_id: 'd'.repeat(32), pattern: plan.target.bot.host + '/*' };
+const botPreview = { id: 'e'.repeat(32), deployment_id: '88888888-8888-4888-8888-888888888888' };
 const ledger = { owner_id: owner, credentials: [
   { issuer, subject: 'synthetic-person', channel: 'web', actor_id: 'editor', actor_kind: 'user', version: 1, enabled: 1, can_write: 1 },
   { issuer, subject: 'access-service:' + 'a'.repeat(32) + '.access', channel: 'mcp', actor_id: 'bot', actor_kind: 'bot', version: 1, enabled: 1, can_write: 0 },
@@ -75,6 +76,9 @@ function fake() {
     changeIdentity(value) { identity = { ...identity, ...value }; },
     setCredentials(credentials) { backup = createBackup({ ...data(), item_credentials: credentials }); },
     async identity() { return identity; },
+    async checkEmpty() {
+      if (backup) throw new Error('target_not_empty');
+    },
     async load(_plan, value) {
       if (backup) throw new Error('target_not_empty');
       backup = structuredClone(value);
@@ -251,7 +255,10 @@ test('D1 fence and normal Item write share an atomic boundary even if the first 
 
 test('the existing entrances can import behind their old versions and only open when both updated versions serve', async t => {
   const unpinnedPlan = plan;
-  const pinnedPlan = { ...plan, target: { ...plan.target, bot: { ...plan.target.bot, route: botRoute } } };
+  const productionDomainPlan = { ...plan, target: { ...plan.target, bot: { ...plan.target.bot, route: botRoute } } };
+  const botWithNoPreview = { ...productionDomainPlan.target.bot, domain_mode: 'preview_only' };
+  const noPreviewPlan = { ...plan, target: { ...plan.target, bot: botWithNoPreview } };
+  const pinnedPlan = { ...plan, target: { ...plan.target, bot: { ...botWithNoPreview, preview: botPreview } } };
   const { sqlite } = d1Fixture(t);
   const root = '/client/v4/accounts/' + plan.target.account_id;
   const db = '/d1/database/' + plan.target.database_id;
@@ -263,7 +270,8 @@ test('the existing entrances can import behind their old versions and only open 
     APP_ORIGIN: 'https://' + plan.target.web.host, MCP_ORIGIN: 'https://' + plan.target.bot.host,
   };
   const entries = [plan.target.web, plan.target.bot].map(entry => ({
-    ...entry, domain: entry.host, active: entry.old_version, previews: false, routes: [], percent: 100,
+    ...entry, domain: entry.host, domainFlags: { enabled: true }, domainZone: botRoute.zone_id,
+    active: entry.old_version, subdomain: { enabled: false, previews_enabled: false }, routes: [], previews: [], percent: 100,
     oldBindings: [{ name: 'UPSTREAM', type: 'plain_text', text: 'https://gateway.example.test' }],
     newBindings: [
       { name: 'DATA', type: 'd1', id: plan.target.database_id },
@@ -275,23 +283,33 @@ test('the existing entrances can import behind their old versions and only open 
   const { id, pattern, zone_id } = botRoute;
   const serviceRoute = { id, pattern, script: bot.worker, zone_name: 'example.test' };
   const approvedZoneRoute = { id, pattern, script: bot.worker, request_limit_fail_open: false };
+  const unrelatedRoute = { id: 'f'.repeat(32), pattern: 'unrelated.example.test/*', script: 'unrelated' };
+  let zoneRoutes = [unrelatedRoute];
+  let zoneRoutesInfo;
   let zoneRoute = approvedZoneRoute;
   let zoneRouteStatus = 200;
-  let customDomainZone = zone_id;
+  let databaseId = plan.target.database_id;
+  const preview = { id: botPreview.id, urls: ['preview.bot.example.test'] };
+  const previewDeployment = { id: botPreview.deployment_id, urls: ['https://version-preview.bot.example.test'],
+    env: { EXAMPLE: { type: 'plain_text', value: 'synthetic' } } };
+  let previewDeployments = [previewDeployment];
+  let latestPreview = previewDeployment;
   const send = async (input, init) => {
     const url = new URL(input);
     assert.equal(url.origin, 'https://api.cloudflare.com');
     assert.equal(init.redirect, 'error');
     assert.equal(init.headers.authorization, headers.authorization);
     if (url.pathname.startsWith('/client/v4/zones/')) {
-      assert.equal(url.pathname, '/client/v4/zones/' + zone_id + '/workers/routes/' + id);
       assert.equal(init.method, 'GET');
+      const zonePath = '/client/v4/zones/' + zone_id + '/workers/routes';
+      if (url.pathname === zonePath) return Response.json({ success: true, result: zoneRoutes, result_info: zoneRoutesInfo });
+      assert.equal(url.pathname, zonePath + '/' + id);
       return Response.json({ success: zoneRouteStatus === 200, result: zoneRoute }, { status: zoneRouteStatus });
     }
     assert.ok(url.pathname.startsWith(root));
     const path = url.pathname.slice(root.length);
     let result;
-    if (path === db) result = { uuid: plan.target.database_id, name: plan.target.database_name };
+    if (path === db) result = { uuid: databaseId, name: plan.target.database_name };
     else if (path === db + '/query') {
       const { batch } = JSON.parse(init.body);
       query.push(...batch);
@@ -306,12 +324,22 @@ test('the existing entrances can import behind their old versions and only open 
     } else if (path === '/workers/domains/records') {
       const entry = entries.find(value => value.worker === url.searchParams.get('service'));
       assert.ok(entry);
-      result = [{ hostname: entry.domain, service: entry.worker, environment: 'production', enabled: true, zone_id: customDomainZone }];
+      result = [{ hostname: entry.domain, service: entry.worker, environment: 'production', zone_id: entry.domainZone, ...entry.domainFlags }];
+    } else if (path.startsWith('/workers/workers/')) {
+      assert.equal(init.method, 'GET');
+      const entry = entries.find(({ worker }) => path.startsWith('/workers/workers/' + worker + '/previews'));
+      assert.ok(entry);
+      const previews = '/workers/workers/' + entry.worker + '/previews';
+      const deployments = previews + '/' + botPreview.id + '/deployments';
+      if (path === previews) result = entry.previews;
+      else if (path === deployments) result = previewDeployments;
+      else if (path === deployments + '/latest') result = latestPreview;
+      else assert.fail('Unexpected Preview read');
     } else {
       const entry = entries.find(({ worker }) => path.startsWith('/workers/scripts/' + worker + '/')
         || path === '/workers/services/' + worker + '/environments/production/routes');
       assert.ok(entry);
-      if (path.endsWith('/subdomain')) result = { enabled: false, previews_enabled: entry.previews };
+      if (path.endsWith('/subdomain')) result = entry.subdomain;
       else if (path.endsWith('/routes')) result = entry.routes;
       else if (path.endsWith('/deployments')) result = { deployments: [{ versions: [{ version_id: entry.active, percentage: entry.percent }] }] };
       else if (path.endsWith('/versions/' + entry.old_version)) result = { id: entry.old_version, resources: { bindings: entry.oldBindings } };
@@ -324,10 +352,45 @@ test('the existing entrances can import behind their old versions and only open 
   const control = createCutoverControl({ target, now: () => at });
   const unpinnedTarget = cloudflareCutoverTarget(unpinnedPlan, 'synthetic-management-credential', send);
   const unpinnedControl = createCutoverControl({ target: unpinnedTarget, now: () => at });
+  const productionTarget = cloudflareCutoverTarget(productionDomainPlan, 'synthetic-management-credential', send);
+  const productionControl = createCutoverControl({ target: productionTarget, now: () => at });
+  const noPreviewTarget = cloudflareCutoverTarget(noPreviewPlan, 'synthetic-management-credential', send);
+  const noPreviewControl = createCutoverControl({ target: noPreviewTarget, now: () => at });
   const capture = sealCutoverSource(pinnedPlan, fixture({ large: true }));
+  const preflight = () => control.preflight(pinnedPlan);
 
   assert.deepEqual(await unpinnedTarget.identity(unpinnedPlan, 'legacy'), unpinnedPlan.target);
   bot.routes = [serviceRoute];
+  zoneRoutes = [approvedZoneRoute, unrelatedRoute];
+  await productionControl.preflight(productionDomainPlan);
+  bot.domainFlags = { enabled: false, previews_enabled: true };
+  await noPreviewControl.preflight(noPreviewPlan);
+  bot.previews = [preview];
+  assert.deepEqual(await target.identity(pinnedPlan, 'legacy'), pinnedPlan.target);
+  await preflight();
+  await assert.rejects(noPreviewControl.preflight(noPreviewPlan), /target_ingress_mismatch/);
+  await assert.rejects(productionControl.preflight(productionDomainPlan), /target_ingress_mismatch/);
+  for (const flags of [{ enabled: true, previews_enabled: true }, { enabled: false, previews_enabled: false },
+    { enabled: false }, { previews_enabled: true }, { enabled: 'false', previews_enabled: true }]) {
+    bot.domainFlags = flags;
+    await assert.rejects(preflight(), /target_ingress_mismatch/);
+  }
+  bot.domainFlags = { enabled: false, previews_enabled: true };
+  for (const previews of [[], [{ id }], [preview, { id }],
+    [{ ...preview, urls: ['http://preview.bot.example.test'] }], [{ ...preview, urls: ['https://bot.example.test'] }]]) {
+    bot.previews = previews;
+    await assert.rejects(preflight(), /target_ingress_mismatch/);
+  }
+  bot.previews = [preview];
+  web.previews = [preview];
+  await assert.rejects(preflight(), /target_ingress_mismatch/);
+  web.previews = [];
+  web.domainFlags = { enabled: true, previews_enabled: true };
+  await assert.rejects(preflight(), /target_ingress_mismatch/);
+  web.domainFlags = { enabled: true };
+  databaseId = operation;
+  await assert.rejects(preflight(), /target_identity_mismatch/);
+  databaseId = plan.target.database_id;
   bot.oldBindings.push({ name: 'UNEXPECTED_ALIAS', type: 'd1', id: plan.target.database_id });
   await assert.rejects(control.import(pinnedPlan, capture, ledger), /legacy_target_not_isolated/);
   bot.oldBindings.pop();
@@ -335,20 +398,33 @@ test('the existing entrances can import behind their old versions and only open 
   await assert.rejects(control.import(pinnedPlan, capture, ledger), /legacy_target_not_isolated/);
   bot.oldBindings.pop();
   web.active = web.new_version;
+  await assert.rejects(preflight(), /target_version_mismatch/);
   await assert.rejects(control.import(pinnedPlan, capture, ledger), /target_version_mismatch/);
   web.active = web.old_version;
   bot.domain = 'unrelated.example.test';
   await assert.rejects(control.import(pinnedPlan, capture, ledger), /target_ingress_mismatch/);
   bot.domain = bot.host;
-  bot.previews = true;
-  await assert.rejects(control.import(pinnedPlan, capture, ledger), /target_ingress_mismatch/);
-  bot.previews = false;
+  for (const switches of [{ enabled: true, previews_enabled: false }, { enabled: false, previews_enabled: true }, { enabled: false }]) {
+    bot.subdomain = switches;
+    await assert.rejects(control.import(pinnedPlan, capture, ledger), /target_ingress_mismatch/);
+  }
+  bot.subdomain = { enabled: false, previews_enabled: false };
   web.routes = [{ pattern: 'extra.example.test/*' }];
   await assert.rejects(control.import(pinnedPlan, capture, ledger), /target_ingress_mismatch/);
   web.routes = [];
   bot.newBindings[0].id = operation;
   await assert.rejects(control.import(pinnedPlan, capture, ledger), /target_identity_mismatch/);
   bot.newBindings[0].id = plan.target.database_id;
+  for (const binding of [{ name: 'ASSETS', type: 'assets' }, { name: 'FILES', type: 'assets' },
+    { name: 'ITEM_QUEUE', type: 'queue' }, { name: 'OTHER', type: 'd1', id: plan.target.database_id },
+    { name: 'UNKNOWN', type: 'future_binding' }]) {
+    bot.newBindings.push(binding);
+    await assert.rejects(preflight(), /target_identity_mismatch/);
+    bot.newBindings.pop();
+  }
+  const webAssets = web.newBindings.pop();
+  await assert.rejects(preflight(), /target_identity_mismatch/);
+  web.newBindings.push(webAssets);
   assert.equal(sqlite.prepare('SELECT count(*) AS total FROM item_head').get().total, 0);
   bot.routes = [];
   await assert.rejects(control.import(pinnedPlan, capture, ledger), /target_ingress_mismatch/);
@@ -358,8 +434,12 @@ test('the existing entrances can import behind their old versions and only open 
   zoneRouteStatus = 403;
   await assert.rejects(control.import(pinnedPlan, capture, ledger), /cloudflare_cutover_request_failed/);
   zoneRouteStatus = 200;
+  assert.ok(query.length > 0);
+  assert.ok(query.every(row => /^SELECT\s/u.test(row.sql)));
+  assert.equal(await target.state(plan), null);
   await assert.rejects(control.import(pinnedPlan, unpinnedCapture, ledger), /source_plan_mismatch/);
   await control.import(pinnedPlan, capture, ledger);
+  await assert.rejects(preflight(), /target_not_empty/);
   const review = await control.assess(pinnedPlan, capture, ledger);
   assert.ok(query.every(row => row.params.length <= 100));
   assert.ok(query.some(row => row.params.some(value => typeof value === 'string' && value.length > 62_000)));
@@ -384,15 +464,30 @@ test('the existing entrances can import behind their old versions and only open 
   await assert.rejects(control.release(pinnedPlan, capture, ledger, fresh, signoff(fresh)), /target_identity_mismatch/);
   candidateAudience.text = plan.mcp_audience;
   const release = () => control.release(pinnedPlan, capture, ledger, fresh, signoff(fresh));
+  for (const deployments of [[], [{ id: operation }], [previewDeployment, { id: operation }]]) {
+    previewDeployments = deployments;
+    await assert.rejects(release(), /target_ingress_mismatch/);
+  }
+  previewDeployments = [previewDeployment];
+  for (const deployment of [{ id: operation, env: {} }, { id: botPreview.deployment_id },
+    { ...previewDeployment, urls: ['https://workers-dev.example.test'] },
+    { ...previewDeployment, urls: ['https://version-preview.bot.example.test/mcp'] },
+    { ...previewDeployment, urls: [] },
+    { ...previewDeployment, env: { EXTRA: { type: 'queue' } } },
+    { ...previewDeployment, env: { DATA: { type: 'd1', id: plan.target.database_id } } }]) {
+    latestPreview = deployment;
+    await assert.rejects(release(), /target_ingress_mismatch/);
+  }
+  latestPreview = previewDeployment;
   for (const changedRoutes of [[], [serviceRoute, serviceRoute], [{ ...serviceRoute, id: 'e'.repeat(32) }],
     [{ ...serviceRoute, pattern: bot.host + '/mcp' }], [{ ...serviceRoute, script: web.worker }]]) {
     bot.routes = changedRoutes;
     await assert.rejects(release(), /target_ingress_mismatch/);
   }
   bot.routes = [serviceRoute];
-  customDomainZone = 'e'.repeat(32);
+  bot.domainZone = 'e'.repeat(32);
   await assert.rejects(release(), /target_ingress_mismatch/);
-  customDomainZone = zone_id;
+  bot.domainZone = zone_id;
   for (const changedZoneRoute of [null, { ...approvedZoneRoute, script: web.worker },
     { ...approvedZoneRoute, pattern: bot.host + '/mcp' }, { ...approvedZoneRoute, request_limit_fail_open: true }]) {
     zoneRoute = changedZoneRoute;
@@ -400,6 +495,25 @@ test('the existing entrances can import behind their old versions and only open 
   }
   assert.equal((await target.state(plan)).released_at, null);
   zoneRoute = approvedZoneRoute;
+  for (const conflicting of [
+    { id: 'e'.repeat(32), pattern: 'https://BOT.example.test/mcp', script: 'foreign' },
+    { id: 'e'.repeat(32), pattern: 'bot.example.test/mcp*' },
+    { id: 'e'.repeat(32), pattern: '*.example.test/api/*', script: 'foreign' },
+    { id: 'e'.repeat(32), pattern: 'web.example.test', script: 'foreign' },
+    { id: 'e'.repeat(32), pattern: '*example.test/api/*', script: 'foreign' },
+    { id: 'e'.repeat(32), pattern: 'preview.bot.example.test/*', script: 'foreign' },
+    { id: 'e'.repeat(32), pattern: 'version-preview.bot.example.test/mcp' },
+    { id: 'e'.repeat(32), pattern: 'unknown?shape' },
+  ]) {
+    zoneRoutes = [approvedZoneRoute, conflicting];
+    await assert.rejects(release(), /target_ingress_mismatch/);
+  }
+  zoneRoutes = [unrelatedRoute];
+  await assert.rejects(release(), /target_ingress_mismatch/);
+  zoneRoutes = [approvedZoneRoute, unrelatedRoute];
+  zoneRoutesInfo = { page: 1, total_count: 3, total_pages: 2 };
+  await assert.rejects(release(), /target_ingress_mismatch/);
+  zoneRoutesInfo = { page: 1, total_count: 2, total_pages: 1 };
   assert.equal((await release()).released_at, at);
   bot.active = bot.old_version;
   assert.equal((await control.refence(pinnedPlan, beforeWrite)).source_reopen, 'review_required');
@@ -407,13 +521,38 @@ test('the existing entrances can import behind their old versions and only open 
 });
 
 test('the private plan pins only the existing Bot-host route with stable IDs', () => {
-  const withRoute = (role, route) => ({ ...plan, target: { ...plan.target, [role]: { ...plan.target[role], route } } });
+  const withEntry = (role, fields) => ({ ...plan, target: { ...plan.target, [role]: { ...plan.target[role], ...fields } } });
   assert.doesNotThrow(() => validateCutoverPlan(plan));
-  assert.doesNotThrow(() => validateCutoverPlan(withRoute('bot', botRoute)));
+  assert.doesNotThrow(() => validateCutoverPlan(withEntry('bot', { route: botRoute })));
+  assert.doesNotThrow(() => validateCutoverPlan(withEntry('bot', { route: botRoute, domain_mode: 'preview_only' })));
+  assert.doesNotThrow(() => validateCutoverPlan(withEntry('bot', { route: botRoute, domain_mode: 'preview_only', preview: botPreview })));
   for (const route of [null, { ...botRoute, id: null }, { ...botRoute, zone_id: 'wrong' },
     { ...botRoute, pattern: 'other.example.test/*' }, { ...botRoute, pattern: '*.example.test/*' }])
-    assert.throws(() => validateCutoverPlan(withRoute('bot', route)), /invalid_cutover_plan/);
-  assert.throws(() => validateCutoverPlan(withRoute('web', botRoute)), /invalid_cutover_plan/);
+    assert.throws(() => validateCutoverPlan(withEntry('bot', { route })), /invalid_cutover_plan/);
+  assert.throws(() => validateCutoverPlan(withEntry('web', { route: botRoute })), /invalid_cutover_plan/);
+  assert.throws(() => validateCutoverPlan(withEntry('web', { domain_mode: 'preview_only' })), /invalid_cutover_plan/);
+  assert.throws(() => validateCutoverPlan(withEntry('bot', { domain_mode: 'preview_only' })), /invalid_cutover_plan/);
+  assert.throws(() => validateCutoverPlan(withEntry('web', { preview: botPreview })), /invalid_cutover_plan/);
+  assert.throws(() => validateCutoverPlan(withEntry('bot', { route: botRoute, preview: botPreview })), /invalid_cutover_plan/);
+  for (const preview of [null, { ...botPreview, id: epoch }, { ...botPreview, deployment_id: 'unknown' }])
+    assert.throws(() => validateCutoverPlan(withEntry('bot', { route: botRoute, domain_mode: 'preview_only', preview })), /invalid_cutover_plan/);
+  for (const domain_mode of [null, '', 'production', 'automatic'])
+    assert.throws(() => validateCutoverPlan(withEntry('bot', { route: botRoute, domain_mode })), /invalid_cutover_plan/);
+});
+
+test('preflight checks an empty D1 transfer schema without changing it', async t => {
+  const { sqlite, target } = d1Fixture(t);
+  const control = createCutoverControl({ target, now: () => at });
+  const capture = sealCutoverSource(plan, fixture());
+  sqlite.exec("BEGIN; INSERT INTO item_head VALUES ('example-owner',0,'example-epoch')");
+  await assert.rejects(control.preflight(plan), /target_not_empty/);
+  assert.equal(sqlite.prepare('SELECT user_id FROM item_head').get().user_id, 'example-owner');
+  sqlite.exec('ROLLBACK');
+  await control.preflight(plan);
+  sqlite.exec('ALTER TABLE migration_fences DROP COLUMN generation');
+  await assert.rejects(control.preflight(plan), /no such column: generation/);
+  await assert.rejects(control.import(plan, capture, ledger), /no such column: generation/);
+  assert.equal(sqlite.prepare('SELECT 1 FROM item_head').get(), undefined);
 });
 
 test('workerd D1 accepts the same bind, reconciliation and fenced transition contract', async t => {
