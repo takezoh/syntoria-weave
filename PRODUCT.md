@@ -2,7 +2,7 @@
 
 **Keep less in your head. Your AI keeps track of the rest.** Design your own workflow with your AI—GTD, a simple daily list or something entirely new; it captures, organizes and reviews your tasks your way while you stay in control.
 
-Syntoria Weave is Syntoria's State Store: where AI shares structured state with people and other authorized AI callers. The state it holds is what is currently true of the work—open actions, items waiting on a decision, the relations between them and the intent recorded against them—together with the original input, its background and references back to the source. Its current data model covers everyday work and personal actions, including unfinished thoughts and reference notes. Conversations, the dedicated UI and authorized caller workflows read and update the same saved state, so you can delegate upkeep while retaining a place to inspect and correct it. The intended benefit is less effort remembering, collecting, organizing and reviewing, with more attention for action, decisions and rest. Weave exposes shared-state capabilities through API/MCP and a dedicated UI. A ChatGPT plugin is one client integration; the service does not depend on a particular assistant or management method.
+Syntoria Weave is Syntoria's State Store: where AI shares structured state with people and other authorized AI callers. The state it holds is what is currently true of the work—open actions, items waiting on a decision, the relations between them and the intent recorded against them—together with the original input, its background and references back to the source. Its current data model covers everyday work and personal actions, including unfinished thoughts and reference notes. Conversations, the dedicated UI and authorized caller workflows read and update the same saved state, so you can delegate upkeep while retaining a place to inspect and correct it. The intended benefit is less effort remembering, collecting, organizing and reviewing, with more attention for action, decisions and rest. Weave exposes shared-state capabilities through API/MCP and a dedicated UI. The service does not depend on a particular AI assistant or management method.
 
 ## Who it is for
 
@@ -44,7 +44,7 @@ User prompts, the user's AI and caller-side schedulers can use the same tools. A
 - The change history tells your own changes in the Weave app apart from changes an AI or other connected app made, and records which one made them. A change you make inside an AI's embedded view counts as that AI's connection. An app's name is the one it registered with the sign-in service and is not verified, and its description of a change is its own claim; the listed changes show what was actually saved.
 - "Mark as reviewed" is kept only in the browser where you choose it. It does not tell your AI or your other devices what you have seen.
 - Confirmation steps shown by the host are outside Weave.
-- Current host acceptance evidence concerns ChatGPT; other client integrations require their own verification.
+- Client-host acceptance evidence applies only to the recorded client and version; other client integrations require their own verification.
 - Reduced management effort is an intended benefit, not a measured result.
 
 ## Everyday usage
@@ -81,7 +81,7 @@ Completing all children never automatically completes the parent. A descendant c
 
 Conversation accepts uncertainty, helps organize relationships and explains candidate choices. The dedicated UI opens on Inbox and provides Collaboration for what your AI is working on, the saved lists, notes, dates, order and Flag controls for direct correction, plus a Changes view to review and undo recent saves. Titles and notes are shown formatted with clickable links; choose Edit to change the original text. Conversations and UI use one durable state for the authenticated user.
 
-For example, correct a trip action's title in the UI, then ask ChatGPT in another conversation to read the current action before planning the next step. That read retrieves the saved correction even if the conversation still contains the old title. An authorized AI workflow can use the same state to continue its own work. Weave preserves the shared records; each caller decides what the correction means for its recommendations or actions.
+For example, correct a trip action's title in the UI, then ask your AI in another conversation to read the current action before planning the next step. That read retrieves the saved correction even if the conversation still contains the old title. An authorized AI workflow can use the same state to continue its own work. Weave preserves the shared records; each caller decides what the correction means for its recommendations or actions.
 
 Current reads provide a full snapshot with a user-wide revision, or a requested selection of actions. The revision protects writes from stale state. A read does not record human read status, complete an action or prove that an AI has incorporated the information into its decisions.
 

@@ -16,11 +16,11 @@ Confirm implementation facts in code. The architecture is Cloud Run with Neon Po
 
 Weave is Syntoria's State Store, through which caller-side AI/LLM consumers share state with the user and other authorized AI consumers. Its current model represents everyday work and personal actions, projects, tags and perspectives, accessible through API/MCP and the dedicated UI. Its purpose is to let users delegate upkeep, preserve corrections across interactions, reduce remembering and organizational burden, and make room for action, decisions and rest. Sharing remains within the authenticated user's boundary; each consumer must read current state and interpret it in its own context.
 
-Meaning, organization, recommendations and management method belong to the user and caller-side LLM. A consumer AI is a caller, not a Weave-owned component. User prompts and caller-side schedulers decide when and how to use the published shared-state API/MCP tools. GTD and other management methods are caller choices. Authorized callers may collect Slack/email inputs through their own tools and save them in Weave without dedicated plugin integrations. Do not add an independent recommendation LLM or GTD engine. Weave owns persistence, input validation, transitions, containment/date integrity, revision, replay, Undo and ownership boundaries. Preserve ambiguous input as original text without invented deadlines or commitments.
+Meaning, organization, recommendations and management method belong to the user and caller-side LLM. A consumer AI is a caller, not a Weave-owned component. User prompts and caller-side schedulers decide when and how to use the published shared-state API/MCP tools. GTD and other management methods are caller choices. Authorized callers may collect Slack/email inputs through their own tools and save them in Weave without a dedicated Weave integration. Do not add an independent recommendation LLM or GTD engine. Weave owns persistence, input validation, transitions, containment/date integrity, revision, replay, Undo and ownership boundaries. Preserve ambiguous input as original text without invented deadlines or commitments.
 
 The entity is action, not task. Relationships are parent-child containment only. Action order expresses intended sequence without restricting execution or visibility. Do not add prerequisite edges or sequential/parallel modes. Flagged is direct boolean state only; inheritance is a possible future feature, not the current contract.
 
-Calendar sync, proactive notifications to the person, schedulers, background jobs and external-condition observation are caller responsibilities, not Weave services. The one exception is protocol event delivery: Weave delivers MCP Events webhooks to the callbacks its subscribed callers registered, woken only by Cloud Tasks requests created at commit, never by an idle process, poll or schedule. An event is a hint to reread state, never a command, approval or start of work. Do not treat their absence in the plugin as a prohibition on caller workflows or require specialized Weave integrations for tool composition. Saved perspectives are supported filter-only data definitions; dedicated perspective UI controls remain outside current scope.
+Calendar sync, proactive notifications to the person, schedulers, background jobs and external-condition observation are caller responsibilities, not Weave services. The one exception is protocol event delivery: Weave delivers MCP Events webhooks to the callbacks its subscribed callers registered, woken only by Cloud Tasks requests created at commit, never by an idle process, poll or schedule. An event is a hint to reread state, never a command, approval or start of work. Do not treat their absence in a client as a prohibition on caller workflows or require specialized Weave integrations for tool composition. Saved perspectives are supported filter-only data definitions; dedicated perspective UI controls remain outside current scope.
 
 ## Pure logic and effects
 
@@ -46,16 +46,15 @@ TypeScript/Node.js runs on Cloud Run with Neon PostgreSQL. HTTP API, Remote MCP 
 | lib/application/, lib/adapters/, lib/server/ | ActionStore ports, operation progress, PostgreSQL/Node effects and production composition |
 | lib/mcp/dispatcher.ts, lib/server/node/server.ts | Remote JSON-RPC, tool discovery, UI resources and authenticated HTTP entry |
 | lib/mcp/local/ | Standalone public-client OAuth consumer and private local authorization state |
-| plugins/action-tools/ | ChatGPT cloud plugin metadata and remote MCP manifest template |
 | lib/server/node/authentication.ts, principal.ts | Verified OAuth/session identity, CSRF and request capability |
 | lib/ui/, lib/widget.ts | Pure model, typed controller, DOM/communication adapters and HTML composition |
 | lib/assistance.ts | Assistance-policy delivery; check initialize and snapshot assistance_policy |
 | web/ | Shared-UI shell, session recovery and HTTP relay |
 | lib/adapters/postgres/, db/schema.ts, db/postgres/migrations/ | PostgreSQL pool, transactions, identity and schema |
-| scripts/, build/ | Node, SPA, standalone local MCP and cloud-plugin build/verification helpers; build contains source |
+| scripts/, build/ | Node, SPA, standalone local MCP build/verification helpers; build contains source |
 | skills/action-tools/SKILL.md | Assistance documentation, not proof of host installation |
 
-Source code, tests, scripts, configuration, MCP tool names, UI resource URIs and the Skill use generic identifiers such as action-tools and list_actions and never contain the product name. The ChatGPT plugin identity is syntoria-weave and its display name is Syntoria Weave; its package manifest is host-listing metadata. Other source identifiers remain generic. Applied SQL migrations keep their recorded identifiers.
+Source code, tests, scripts, configuration, MCP tool names, UI resource URIs and the Skill use generic identifiers such as action-tools and list_actions and never contain the product name. Other source identifiers remain generic. Applied SQL migrations keep their recorded identifiers.
 
 Conversation and Web preview share actionCall/core/store paths. Do not connect UI directly to the database or implement alternate transitions per entry. Follow existing naming/style and avoid unrelated formatting.
 
@@ -92,13 +91,12 @@ Use Node.js 24 LTS and package.json's pnpm version. Install with pnpm install --
 | pnpm test:ui | Pure models, mock ports, host communication and generated HTML DOM |
 | pnpm test:node:built | Built Node process, real PostgreSQL, HTTP, sessions, replay and UI resource |
 | pnpm typecheck / lint | TypeScript / ESLint |
-| pnpm build | Build the Node service, static SPA, standalone local MCP bundle and noninstallable ChatGPT package template |
-| pnpm build:plugin | Generate the personal marketplace root; explicit --config requires rendered public settings and the host-issued app ID |
+| pnpm build | Build the Node service, static SPA and standalone local MCP bundle |
 | pnpm db:generate | Generate migrations; inspect SQL |
 | pnpm db:migrate:local | Migrate explicit ADMIN_DATABASE_URL; build first |
 | pnpm start | Start the built service; confirm the actual runtime |
 
-The checkout builds the Node service, static SPA, standalone local MCP consumer and Syntoria Weave personal package directly. `pnpm build` emits a noninstallable template without a marketplace entry. `pnpm render:plugin-config` writes ignored deployment settings, including the actual `plugin_asdk_app…` ID returned by ChatGPT; `pnpm build:plugin --config .local/dist/action-tools/plugin-settings.json` emits the private install root. The package requires that registered app through `.app.json` and keeps `mcp.json` empty. It contains both operation skills, the shared UI and `LICENSE`. Use `pnpm render:local-mcp-config` for the separate local consumer, which is an OAuth consumer of Remote MCP and has no database or resource-client credentials.
+The checkout builds the Node service, static SPA and standalone local MCP consumer directly. Use `pnpm render:local-mcp-config` for the local consumer, which is an OAuth consumer of Remote MCP and has no database or resource-client credentials.
 
 Code changes require pnpm check and pnpm build. Store changes must verify competition, identical replay, missing responses, Undo and user isolation. UI changes must verify proposal retention and unknown-result recovery. Documentation-only changes require content/reference checks; do not claim app acceptance.
 
@@ -119,7 +117,7 @@ Never commit actual deployment identifiers: not in tracked files, commit message
 
 User material belongs in README.md/PRODUCT.md; development instructions in docs/development.md/docs/technical/. Documents outside docs/*/** must describe only the current state, without past states or change rationale. Place historical records and change rationale under docs/*/**. Use dev:dev-docs and docs/.docs-config.yaml for change/design/ADR/note/issue documents.
 
-Preserve deployed resource identities, data and access scope during cutover. Use declarative infrastructure and versioned PostgreSQL migrations. Plugin installation is independent of infrastructure creation.
+Preserve deployed resource identities, data and access scope during cutover. Use declarative infrastructure and versioned PostgreSQL migrations.
 
 The action API uses schemaVersion 2 without compatibility aliases or runtime data fallback. Preserve SQL migration files and infrastructure. Remote data reset requires explicit authorization and a requested deployment workflow; local migration is not hosted reset.
 

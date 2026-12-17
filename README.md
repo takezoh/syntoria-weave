@@ -36,17 +36,11 @@ If you have set up a to-do app three times and stopped maintaining it three time
 
 Weave supports personal workflows over your own saved state. Calendar planning, reminders and background workflows are arranged in your AI's environment.
 
-## Add Syntoria Weave to ChatGPT
+## Use it from your browser or an MCP client
 
-Ask ChatGPT Work to read [INSTALL.md](INSTALL.md) and perform the installation:
+Open the dedicated Web UI to view and edit your saved actions directly. To connect an AI client, use the deployment's HTTPS MCP endpoint and follow [MCP client setup](docs/technical/mcp-installation.md). The Web UI and MCP clients read and update the same saved state.
 
-```text
-Read https://github.com/takezoh/syntoria-weave/blob/main/INSTALL.md and install Syntoria Weave for me.
-```
-
-Provide the deployment's HTTPS MCP endpoint when requested. In Access mode, Cloudflare Access Managed OAuth handles login and dynamic client registration directly, without a Portal or individual AI identities. After connecting, use ChatGPT to show your actions and open the list.
-
-For other MCP clients, follow [MCP client setup](docs/technical/mcp-installation.md). The dedicated browser UI reads and updates the same saved state.
+In Access mode, Cloudflare Access Managed OAuth handles login and dynamic client registration directly, without a Portal or individual AI identities. After connecting, ask your client to show your actions and open the list.
 
 ## Use cases: ask your AI
 
@@ -65,7 +59,7 @@ See [use cases and example prompts](docs/usage/use-cases.md) for capturing conce
 
 ## How it works
 
-Weave stores shared state; your AI interprets it and decides how to help. Your prompts, ChatGPT or an authorized agent you set up determine what to capture, how to organize it and when to act. Weave provides the tools to read and update actions, preserves their relationships and keeps changes consistent and easy to correct. Each reader can retrieve the current saved state before making its next decision.
+Weave stores shared state; your AI interprets it and decides how to help. Your prompts, AI client or an authorized agent you set up determine what to capture, how to organize it and when to act. Weave provides the tools to read and update actions, preserves their relationships and keeps changes consistent and easy to correct. Each reader can retrieve the current saved state before making its next decision.
 
 Weave has no AI or background scheduler of its own; a deferred task returns to the list when it is next read after its Defer time.
 

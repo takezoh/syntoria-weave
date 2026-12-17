@@ -4,7 +4,7 @@
 
 The service persists structured actions, validates input and ownership, performs deterministic state transitions and supplies a shared UI. Meaning, classification, prioritization and management method belong to the user and caller-side LLM. External-source collection, observation, calendar sync, scheduling and proactive notifications require the caller's own authorized capabilities.
 
-The service exposes authenticated HTTP and Remote MCP endpoints. The ChatGPT cloud plugin connects directly to Remote MCP using host-managed OAuth; the separate standalone local MCP consumer serves the shared UI and forwards business calls using its public-client OAuth connection. Installing a skill alone does not establish authenticated access. Never accept user identity from operation arguments or invent authentication headers.
+The service exposes authenticated HTTP and Remote MCP endpoints. Remote MCP clients connect directly using host-managed OAuth; the separate standalone local MCP consumer serves the shared UI and forwards business calls using its public-client OAuth connection. Installing a skill alone does not establish authenticated access. Never accept user identity from operation arguments or invent authentication headers.
 
 ## Discover exact operations
 
@@ -58,6 +58,6 @@ Proposal and report text is shown to the person as Markdown; the record's separa
 
 `propose_collaboration` with `action_id:null` saves suggested new work without creating an Action. Adoption and delegation are explicit separate choices. Approval records intent, not external-operation permission. Gate authenticates the caller and the execution environment controls its external effects. Weave does not launch an AI runner.
 
-Remote MCP can send `notifications/resources/updated` to subscribed clients. ChatGPT decides whether it subscribes and exposes those updates; installing this package does not guarantee notification delivery, model wake-up or automatic continuation. Read current state when the user asks to continue if the host provides no event capability. A notification is a reason to reread, not evidence that a previous approval is still current. The standalone local stdio consumer does not relay Remote MCP SSE streams.
+Remote MCP can send `notifications/resources/updated` to subscribed clients. The client host decides whether it subscribes and exposes those updates; connecting a client does not guarantee notification delivery, model wake-up or automatic continuation. Read current state when the user asks to continue if the host provides no event capability. A notification is a reason to reread, not evidence that a previous approval is still current. The standalone local stdio consumer does not relay Remote MCP SSE streams.
 
 If a host catalog lacks a tool, report that the connected host does not expose it. Do not infer that the server lacks it, fabricate a tool name or bypass host authentication. Refresh discovery through the host's supported controls.

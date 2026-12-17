@@ -142,7 +142,7 @@ Explicit on-hold does not prove an external event is still pending or has occurr
 
 ## Evaluation
 
-Separate three units: plugin operation correctness; the selected caller workflow's interpretation, collection and management behavior; and user benefit. Local API/UI tests do not prove that a user's scheduler runs or that its Slack/email capture is complete.
+Separate three units: client integration operation correctness; the selected caller workflow's interpretation, collection and management behavior; and user benefit. Local API/UI tests do not prove that a user's scheduler runs or that its Slack/email capture is complete.
 
 Evaluate whether delegation reduces total remembering, collection, organization, checking, explanation, correction and supervision while preserving commitments and user intent. Compare chosen methods, including human-operated GTD and LLM-operated GTD if useful, without making one method mandatory. Record caller prompts/model, available tools, execution configuration, initial state, exact operations, final state and user-visible results. Long-term peace of mind and reduced effort require separate evidence from CRUD correctness.
 

@@ -17,7 +17,7 @@ Read tool descriptions alongside schemas: `apply_change` and `preview_change` sp
 
 ## Connect and authorize access
 
-Connect to the deployed HTTPS Remote MCP through the client's supported OAuth flow, or install the distributed local MCP plugin using the [installation guide](../technical/plugin-installation.md). The local server supplies the shared UI resource and forwards business operations to that same service through a private public-client OAuth connection. Backend deployment follows the [deployment workflow](../technical/deployment.md).
+Connect to the deployed HTTPS Remote MCP through the client's supported OAuth flow, or use the standalone local MCP consumer as described in [MCP client setup](../technical/mcp-installation.md). The local server supplies the shared UI resource and forwards business operations to that same service through a private public-client OAuth connection. Backend deployment follows the [deployment workflow](../technical/deployment.md).
 
 The service derives user identity from Gate-verified credentials. Tool discovery and UI metadata do not grant access to saved actions. A skill supplies guidance; it does not configure a connection. Keep endpoints, client configuration and private token state outside shared source and distributable templates.
 
@@ -58,7 +58,7 @@ Neither skill is required by the server. Tool discovery and caller-facing initia
 
 The folders under `skills/` are distribution sources, not proof that a host has installed them. Copy the complete selected folder, including `references/`, into your host's supported skill location. Current official documentation lists `.agents/skills/` in a project or `~/.agents/skills/` for Codex, and `.claude/skills/` in a project or `~/.claude/skills/` for local Claude Code. Follow your environment's policy and verify discovery after installation. These locations come from the [Codex skill guide](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills) and [Claude Code skill guide](https://code.claude.com/docs/en/skills#where-skills-live).
 
-Installing a local skill does not connect the MCP server, establish authenticated access, install it in ChatGPT or configure a scheduler. The skills use generic identifiers; Syntoria Weave is the product and host listing name.
+Installing a local skill does not connect the MCP server, establish authenticated access, install it in a client host or configure a scheduler. The skills use generic identifiers; Syntoria Weave is the product name.
 
 ## Skill or subagent?
 
