@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createItemToolClient} from '../../lib/ui/effects/item-client.ts';
+import {applyReceiptToRead} from '../../lib/ui/model/item-read.ts';
+import {createItemWidgetHost, itemRow} from '../helpers/item-widget-host.mjs';
+
+const NOW = '2026-10-03T00:00:00.000Z';
+const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const op = n => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
+
+async function fixture() {
+  const actions = Array.from({length: 60}, (_, i) => ({id: uuid(100 + i), title: 'Action ' + i, order: i, status: 'active', parent_id: null, project_id: null}));
+  actions.push({id: uuid(200), title: 'Parent', order: 100, status: 'active', parent_id: null, project_id: null});
+  actions.push({id: uuid(201), title: 'Child 1', order: 1, status: 'active', parent_id: uuid(200), project_id: null});
+  actions.push({id: uuid(202), title: 'Child 2', order: 2, status: 'active', parent_id: uuid(200), project_id: null});
+  const state = {schemaVersion: 2, revision: 1, projects: [{id: uuid(1), name: 'Project', order: 1}], tags: [{id: uuid(2), name: 'Tag'}, {id: uuid(3), name: 'Tag B'}], perspectives: [], actions};
+  const host = await createItemWidgetHost(state);
+  const wire = [];
+  const stub = {request: async (_method, params) => { wire.push(params.name); return host.invoke(params.name, params.arguments); }, notify() {}, registerRequestHandler: () => () => {}, subscribe: () => () => {}, subscribeContext: () => () => {}, dispose() {}};
+  const call = createItemToolClient(stub, Promise.resolve(), undefined, () => NOW);
+  return {host, wire, call};
+}
+
+/** Each full read of the Item state requests the Tag catalog exactly once, however the state is paged. */
+const fullReads = names => names.filter(name => name === 'list_item_tags').length;
+const withoutResult = snapshot => ({...snapshot, result: undefined});
+
+test('a saved edit costs one preview and one apply and yields exactly the state a fresh read returns', async () => {
+  const {wire, call} = await fixture();
+  let snapshot = await call('read_items');
+  assert.equal(fullReads(wire), 1);
+  let n = 0;
+  const steps = [
+    ['edit', {id: uuid(100), title: 'Renamed'}],
+    ['action_tag', {id: uuid(101), tag_id: uuid(2), enabled: true}],
+    ['action_tag', {id: uuid(101), tag_id: uuid(2), enabled: false}],
+    ['action_project', {id: uuid(102), project_id: uuid(1)}],
+    ['complete', {id: uuid(200)}],            // completing a parent completes its descendants atomically
+    ['reopen', {id: uuid(200)}],
+    ['add', {title: 'Created', project_id: uuid(1), tag_ids: [uuid(3)]}],
+    ['tag_edit', {id: uuid(3), name: 'Tag renamed'}],
+    ['project_edit', {id: uuid(1), name: 'Project renamed'}],
+  ];
+  for (const [kind, payload] of steps) {
+    const before = wire.length;
+    const request = {expectedRevision: snapshot.revision, kind, payload};
+    await call('preview_change', request);
+    snapshot = await call('apply_change', {schemaVersion: 2, operationId: op(++n), ...request});
+    assert.deepEqual(wire.slice(before), ['preview_item_change', 'apply_item_change'], kind);
+    const fresh = await call('read_items');
+    assert.deepEqual(withoutResult(snapshot), withoutResult(fresh), kind + ' parity with a fresh read');
+    snapshot = fresh;
+  }
+  const before = wire.length;
+  const undone = await call('undo_change', {operationId: op(++n), expectedRevision: snapshot.revision, undoOf: op(n - 1)});
+  assert.deepEqual(wire.slice(before), ['undo_item_change']);
+  assert.deepEqual(withoutResult(undone), withoutResult(await call('read_items')), 'undo parity with a fresh read');
+});
+
+test('a commit by another client conflicts on the stale revision, keeps the saved state and recovers through the next read', async () => {
+  const {host, wire, call} = await fixture();
+  const first = await call('read_items');
+  await host.commitRows([{table: 'items', before: itemRow({id: uuid(100), title: 'Action 0', order: 0}), after: itemRow({id: uuid(100), title: 'Other device', order: 0, revision: 2})}]);
+  const request = {expectedRevision: first.revision, kind: 'edit', payload: {id: uuid(101), title: 'Mine'}};
+  // The proposal is planned from the held state, and the server refuses the stale revision before anything is saved.
+  await call('preview_change', request).then(() => assert.fail('preview must conflict'), error => assert.equal(error.code, 'revision_conflict'));
+  await call('apply_change', {schemaVersion: 2, operationId: op(1), ...request}).then(() => assert.fail('apply must conflict'), error => assert.equal(error.code, 'revision_conflict'));
+  const refreshed = await call('read_items');
+  assert.equal(refreshed.revision, first.revision + 1);
+  assert.equal(refreshed.actions.find(row => row.id === uuid(100)).title, 'Other device');
+  assert.equal(refreshed.actions.find(row => row.id === uuid(101)).title, 'Action 1');
+  const before = wire.length;
+  const saved = await call('apply_change', {schemaVersion: 2, operationId: op(2), expectedRevision: refreshed.revision, kind: 'edit', payload: {id: uuid(101), title: 'Mine'}});
+  assert.deepEqual(wire.slice(before), ['apply_item_change']);
+  assert.equal(saved.actions.find(row => row.id === uuid(101)).title, 'Mine');
+  assert.equal(saved.actions.find(row => row.id === uuid(100)).title, 'Other device');
+});
+
+test('a write against a revision other than the held one plans from a fresh read', async () => {
+  const {host, wire, call} = await fixture();
+  const first = await call('read_items');
+  await host.commitRows([{table: 'items', before: itemRow({id: uuid(100), title: 'Action 0', order: 0}), after: itemRow({id: uuid(100), title: 'Other device', order: 0, revision: 2})}]);
+  const before = wire.length;
+  // The caller already knows the newer head (for example from a notification), so the held state is not the revision it writes against.
+  const request = {expectedRevision: first.revision + 1, kind: 'edit', payload: {id: uuid(101), title: 'Mine'}};
+  await call('preview_change', request);
+  assert.equal(fullReads(wire.slice(before)), 1);
+  assert.equal(wire.at(-1), 'preview_item_change');
+  const saved = await call('apply_change', {schemaVersion: 2, operationId: op(1), ...request});
+  assert.equal(fullReads(wire.slice(before)), 1, 'the apply reuses the state read for the preview');
+  assert.equal(saved.revision, first.revision + 2);
+  assert.equal(saved.actions.find(row => row.id === uuid(100)).title, 'Other device');
+});
+
+test('an undo whose receipt does not directly follow the held revision falls back to one full read', async () => {
+  const {host, wire, call} = await fixture();
+  let snapshot = await call('read_items');
+  snapshot = await call('apply_change', {schemaVersion: 2, operationId: op(1), expectedRevision: snapshot.revision, kind: 'edit', payload: {id: uuid(101), title: 'Mine'}});
+  await host.commitRows([{table: 'items', before: itemRow({id: uuid(100), title: 'Action 0', order: 0}), after: itemRow({id: uuid(100), title: 'Other device', order: 0, revision: 3})}]);
+  const before = wire.length;
+  const undone = await call('undo_change', {operationId: op(2), expectedRevision: snapshot.revision + 1, undoOf: op(1)});
+  assert.equal(wire[before], 'undo_item_change');
+  assert.equal(fullReads(wire.slice(before)), 1, 'the skipped revision forces exactly one full read');
+  assert.equal(undone.revision, snapshot.revision + 2);
+  assert.equal(undone.actions.find(row => row.id === uuid(101)).title, 'Action 1');
+  assert.equal(undone.actions.find(row => row.id === uuid(100)).title, 'Other device', 'the other writer\'s change is kept');
+});
+
+test('a receipt advances a read only when it is the next revision and keeps store key order', () => {
+  const item = (id, extra = {}) => ({id, ...extra});
+  const read = {revision: 5, items: [item('a'), item('c')], tags: [], assignments: [{item_id: 'a', tag_id: 't2', revision: 1}], perspectives: []};
+  const receipt = revision => ({operation_id: 'x', revision, actor: {id: 'o', kind: 'user'}, committed_at: NOW, undo_of: null, changes: [
+    {table: 'items', before: null, after: item('b')}, {table: 'items', before: item('c'), after: null},
+    {table: 'assignments', before: null, after: {item_id: 'a', tag_id: 't1', revision: 6}},
+    {table: 'posts', before: null, after: {id: 'k', item_id: 'a'}},
+  ]});
+  assert.equal(applyReceiptToRead(read, receipt(7)), null);
+  assert.equal(applyReceiptToRead(read, receipt(5)), null);
+  const next = applyReceiptToRead(read, receipt(6));
+  assert.equal(next.revision, 6);
+  assert.deepEqual(next.items.map(row => row.id), ['a', 'b']);
+  assert.deepEqual(next.assignments.map(row => row.tag_id), ['t1', 't2']);
+  assert.equal(read.revision, 5);
+  assert.deepEqual(read.items.map(row => row.id), ['a', 'c']);
+});
