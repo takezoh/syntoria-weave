@@ -25,7 +25,7 @@ const tool = (name: string, description: string, properties: Record<string, Reco
   },
   outputSchema: resultSchema(output),
 });
-const openItems = { ...tool('open_items', 'Open the same Item view and Threads used by Web and read the first page.', {}, results.list),
+const openItems = { ...tool('open_items', 'Open the same Item view and Comments used by Web and read the first page.', {}, results.list),
   _meta: {
     ui: { resourceUri: ITEM_APP_URI, visibility: ['model', 'app'] },
     'openai/ui': { entrypoints: [{ type: 'global' }, { type: 'thread' }] },
@@ -37,9 +37,9 @@ const tools = [
   tool('list_items', 'Read Items at a store revision. Inbox means unfinished Actions with no explicit membership. For the next ID page, use next_id as after_id and pass the first change_cursor as snapshot_cursor. Use query_item_perspective for filtering and display order.', {
     ...page, inbox: boolean, snapshot_cursor: text,
   }, results.list, [], { if: { required: ['after_id'] }, then: { required: ['snapshot_cursor'] } }),
-  tool('list_item_thread', 'Read posts on one Item. Use next_id for the next page. Use reply_to to relate replies to their parents.', {
+  tool('list_item_comments', 'Read Comments on one Item in creation order. Use next_id as after_id for the next page.', {
     ...page, item_id: uuid,
-  }, results.postList, ['item_id']),
+  }, results.commentList, ['item_id']),
   tool('list_item_tags', 'Read Tag definitions and direct Item–Tag assignments together at one revision.', {}, results.tags),
   tool('list_item_perspectives', 'Read saved View definitions and their Item type filters.', {}, results.perspectives),
   tool('query_item_perspective', 'Evaluate a saved View by ID or a temporary query with an optional Item type. Returns the matching Items, current revision and evaluation instant. The query never saves a View.', {

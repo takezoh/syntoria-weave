@@ -138,11 +138,12 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
       case 'list_thread': {
         const itemId = input.itemId;
         const after = input.after;
-        if (typeof itemId !== 'string' || itemId === '') throw failure('invalid_input', 'An Item is required to read its Thread.');
-        if (after !== undefined && after !== null && typeof after !== 'string') throw failure('invalid_input', 'A post cursor must be text.');
-        const page = await item('list_item_thread', after ? {item_id: itemId, after_id: after} : {item_id: itemId});
-        if (!validThreadPage(page)) throw failure('unavailable', 'The Thread could not be read.');
-        return page;
+        if (typeof itemId !== 'string' || itemId === '') throw failure('invalid_input', 'An Item is required to read its Comments.');
+        if (after !== undefined && after !== null && typeof after !== 'string') throw failure('invalid_input', 'A comment cursor must be text.');
+        const page = await item('list_item_comments', after ? {item_id: itemId, after_id: after} : {item_id: itemId}) as {comments?: unknown; next_id?: unknown};
+        const normalized = {posts: page?.comments, next_id: page?.next_id};
+        if (!validThreadPage(normalized)) throw failure('unavailable', 'The Comments could not be read.');
+        return normalized;
       }
       default: throw failure('invalid_input', 'This operation is not supported.');
     }

@@ -189,7 +189,7 @@ export function planItemWrite(kind: string, payload: Record<string, unknown>, sn
       const postText = text(payload.text, 'text');
       const invalid = validateThreadPostText(postText);
       if (invalid) fail('invalid_input', invalid);
-      return {changes: [{kind: 'post_thread', id: createdId, item_id: itemId, text: postText, reply_to: nullableId(payload, 'reply_to')}]};
+      return {changes: [{kind: 'post_comment', id: createdId, item_id: itemId, text: postText}]};
     }
     case 'complete': return {changes: [{kind: 'put_item', id: text(payload.id, 'id'), status: 'completed'}]};
     case 'cancel': return {changes: [{kind: 'put_item', id: text(payload.id, 'id'), status: 'dropped'}]};

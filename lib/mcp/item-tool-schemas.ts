@@ -62,12 +62,12 @@ const putItem = {
     id: uuid, ...patch,
     defer_date: { ...text, pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, timezone: { ...text, minLength: 1, maxLength: 100 },
   }, ['id']),
-  description: 'Create with a title and new ID, or edit supplied fields on an existing ID. Type changes keep the same ID, links and Thread. Complete cascades through parent_id only. To set a date-only Defer, supply defer_date and timezone together.',
+  description: 'Create with a title and new ID, or edit supplied fields on an existing ID. Type changes keep the same ID, links and Comments. Complete cascades through parent_id only. To set a date-only Defer, supply defer_date and timezone together.',
   if: { anyOf: [{ required: ['defer_date'] }, { required: ['timezone'] }] },
   then: { required: ['defer_date', 'timezone'], not: { required: ['defer_until'] } },
 };
 const change = variant(putItem,
-  operation('post_thread', { id: uuid, item_id: uuid, reply_to: optionalId, text: { ...description, minLength: 1 } },
+  operation('post_comment', { id: uuid, item_id: uuid, text: { ...description, minLength: 1 } },
     ['id', 'item_id', 'text']),
   operation('put_tag', { id: uuid, name, description, parent_id: optionalId, order: count }, ['id']),
   operation('set_item_tag', { item_id: uuid, tag_id: uuid, assigned: boolean }, ['item_id', 'tag_id', 'assigned']),
@@ -96,7 +96,7 @@ const itemSchema = (fields: Record<string, Schema>) => ({
 });
 const item = itemSchema({});
 const viewItem = itemSchema({ is_deferred: boolean });
-const post = objectSchema({ id: uuid, item_id: uuid, reply_to: optionalId, text, author: actor, created_at: timestamp, revision: count });
+const comment = objectSchema({ id: uuid, item_id: uuid, text, author: actor, created_at: timestamp, revision: count });
 const tag = objectSchema({ id: uuid, name: text, description: text, parent_id: optionalId, order: count, ...revisions });
 const assignment = objectSchema({ item_id: uuid, tag_id: uuid, revision: count });
 const filter = objectSchema({
@@ -111,7 +111,7 @@ const perspective = objectSchema({
   ),
 });
 const delta = array(variant(
-  ...Object.entries({ items: item, posts: post, tags: tag, assignments: assignment, perspectives: perspective })
+  ...Object.entries({ items: item, comments: comment, tags: tag, assignments: assignment, perspectives: perspective })
     .map(([table, row]) => objectSchema({ table: kind(table), before: nullable(row), after: nullable(row) })),
 ));
 const receipt = objectSchema({
@@ -122,7 +122,7 @@ export const resultSchema = (success: Schema) => ({ type: 'object', $defs: input
 
 export const results = {
   list: objectSchema({ items: array(item), revision: count, change_cursor: text, store_scope: text, can_write: boolean, next_id: optionalId }),
-  postList: objectSchema({ posts: array(post), next_id: optionalId }),
+  commentList: objectSchema({ comments: array(comment), next_id: optionalId }),
   tags: objectSchema({ tags: array(tag), assignments: array(assignment), revision: count }),
   perspectives: objectSchema({ perspectives: array(perspective) }),
   view: objectSchema({ items: array(viewItem), revision: count, evaluated_at: timestamp }),

@@ -20,7 +20,7 @@ const operation = '22222222-2222-4222-8222-222222222222';
 async function fixture(t, options = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql'])
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql'])
     sqlite.exec(readFileSync(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   sqlite.exec(`
     INSERT INTO item_head VALUES ('owner-a', 0, 'epoch-a');
@@ -164,30 +164,28 @@ test('Item preview requires write capability and neither HTTP nor MCP preview re
   assert.deepEqual(sent, [1]);
 });
 
-test('Undo rejects both a dependent post and a dependent reply before any storage writes', async t => {
+test('Undo refuses removing an Item with a Comment and reverses a Comment on its own', async t => {
   const { sqlite, rpc } = await fixture(t);
-  const post = '33333333-3333-4333-8333-333333333333';
-  const reply = '44444444-4444-4444-8444-444444444444';
-  const postOp = '55555555-5555-4555-8555-555555555555';
-  const replyOp = '66666666-6666-4666-8666-666666666666';
+  const comment = '33333333-3333-4333-8333-333333333333';
+  const commentOp = '55555555-5555-4555-8555-555555555555';
   const undoOp = '77777777-7777-4777-8777-777777777777';
   const result = async (...input) => (await (await rpc(...input)).json()).result.structuredContent;
   const apply = (operation_id, expected_revision, change) => result('apply_item_change', {
     schemaVersion: 2, operation_id, expected_revision, change,
   });
-  const undo = undo_of => result('undo_item_change', {
-    schemaVersion: 2, operation_id: undoOp, expected_revision: 3, undo_of,
+  const undo = (undo_of, expected_revision = 2) => result('undo_item_change', {
+    schemaVersion: 2, operation_id: undoOp, expected_revision, undo_of,
   });
   assert.equal((await apply(operation, 0, { kind: 'put_item', id: item, title: 'Item' })).revision, 1);
-  assert.equal((await apply(postOp, 1, { kind: 'post_thread', id: post, item_id: item, text: 'Post' })).revision, 2);
-  assert.equal((await apply(replyOp, 2, { kind: 'post_thread', id: reply, item_id: item, reply_to: post, text: 'Reply' })).revision, 3);
+  assert.equal((await apply(commentOp, 1, { kind: 'post_comment', id: comment, item_id: item, text: 'Comment' })).revision, 2);
   assert.equal((await undo(operation)).error.code, 'undo_conflict');
-  assert.equal((await undo(postOp)).error.code, 'undo_conflict');
-  assert.equal(sqlite.prepare("SELECT revision FROM item_head WHERE user_id='owner-a'").get().revision, 3);
-  assert.equal((await result('list_item_thread', { item_id: item })).posts.length, 2);
+  assert.equal(sqlite.prepare("SELECT revision FROM item_head WHERE user_id='owner-a'").get().revision, 2);
+  assert.equal((await result('list_item_comments', { item_id: item })).comments.length, 1);
+  assert.equal((await undo(commentOp)).revision, 3);
+  assert.equal((await result('list_item_comments', { item_id: item })).comments.length, 0);
 });
 
-test('type changes preserve tags, placement and Threads, and the change feed fixes its page fence', async t => {
+test('type changes preserve tags, placement and Comments, and the change feed fixes its page fence', async t => {
   const { sqlite, rpc, bot } = await fixture(t);
   const key = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000000';
   const invoke = async (...input) => (await (await rpc(...input)).json()).result.structuredContent;
@@ -202,15 +200,15 @@ test('type changes preserve tags, placement and Threads, and the change feed fix
   assert.equal(page.through_revision, 2);
   assert.deepEqual(page.changes.map(row => row.revision), [1]);
   assert.equal(page.has_more, true);
-  assert.equal((await apply(2, { kind: 'post_thread', id: key(3), item_id: key(1), text: 'Parent thread' })).revision, 3);
+  assert.equal((await apply(2, { kind: 'post_comment', id: key(3), item_id: key(1), text: 'Parent comment' })).revision, 3);
   assert.equal((await apply(3, { kind: 'put_tag', id: key(4), name: 'Context' })).revision, 4);
   assert.equal((await apply(4, { kind: 'set_item_tag', item_id: key(1), tag_id: key(4), assigned: true })).revision, 5);
   assert.equal((await apply(5, { kind: 'put_item', id: key(1), type: 'action' })).revision, 6);
   assert.equal((await apply(6, { kind: 'put_item', id: key(1), type: 'project' })).revision, 7);
   const cycle = await apply(7, { kind: 'put_item', id: key(1), parent_id: key(2) });
   assert.equal(cycle.error.code, 'cycle');
-  const thread = await invoke('list_item_thread', { item_id: key(1) });
-  assert.deepEqual(thread.posts.map(row => [row.text, row.author.id]), [['Parent thread', 'client-a']]);
+  const comments = await invoke('list_item_comments', { item_id: key(1) });
+  assert.deepEqual(comments.comments.map(row => [row.text, row.author.id]), [['Parent comment', 'client-a']]);
   const items = (await invoke('list_items', {})).items;
   assert.equal(items.find(row => row.id === key(1)).project_order, 7);
   assert.equal(items.find(row => row.id === key(2)).project_id, key(1));

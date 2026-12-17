@@ -54,144 +54,133 @@ function createFixture(html = widgetHtml, options = {}) {
     selectProject() { d.querySelector('[data-view="projects"]').click(); d.querySelector(`[data-catalog-id="${project.id}"] .catalog-select`).click(); },
     selectTag() { d.querySelector('[data-view="tags"]').click(); d.querySelector(`[data-catalog-id="${tag.id}"] .catalog-select`).click(); },
     input(node, value) { node.value = value; node.dispatchEvent(new dom.window.Event('input', {bubbles: true})); },
-    async seedPosts(posts) { const host = await hostReady; await host.commitRows(posts.map(post => ({table: 'posts', before: null, after: post}))); },
+    async seedComments(comments) { const host = await hostReady; await host.commitRows(comments.map(comment => ({table: 'comments', before: null, after: comment}))); },
   };
 }
 
-const postRow = (f, id) => f.dom.window.document.querySelector(`#actionThread .thread-post[data-post-id="${id}"]`);
+const commentRow = (f, id) => f.dom.window.document.querySelector(`#actionThread .thread-post[data-post-id="${id}"]`);
 
-test('Action Thread renders chronological nested posts, paginates, preserves draft and reply across refresh, and hides for Tags', async t => {
+test('Comments render as a flat chronological list, paginate, preserve the draft across refresh, and hide for Tags', async t => {
   const f = createFixture(); t.after(() => f.dom.window.close()); await settle();
-  const posts = [];
-  for (let n = 1; n <= 27; n++) posts.push({
-    id: uuid(n), item_id: f.action.id, reply_to: n === 1 ? uuid(26) : null,
-    text: n === 3 ? 'Literal <img src=x onerror=alert(1)> text' : n === 26 ? 'Parent on page two' : n === 1 ? 'Reply to page two' : 'Post ' + n,
+  const comments = [];
+  for (let n = 1; n <= 27; n++) comments.push({
+    id: uuid(100 - n), item_id: f.action.id, text: n === 3 ? 'Literal <img src=x onerror=alert(1)> text' : 'Comment ' + n,
     author: {id: n === 2 ? 'bot' : 'owner', kind: n === 2 ? 'bot' : 'user'},
     created_at: `2026-10-03T00:${String(n).padStart(2, '0')}:00.000Z`, revision: 1,
   });
-  await f.seedPosts(posts);
+  await f.seedComments(comments);
   const d = f.dom.window.document;
   d.getElementById('refresh').click(); await settle();
   f.selectAction(); await settle();
   const thread = d.getElementById('actionThread');
   assert.equal(thread.hidden, false);
   assert.equal(d.getElementById('catalogThread').hidden, true);
-  assert.equal(thread.querySelector('h4').textContent, 'Thread');
+  assert.equal(thread.querySelector('h4').textContent, 'Comments');
   assert.equal(thread.querySelectorAll('.thread-post').length, 25);
-  assert.equal(postRow(f, uuid(1)).dataset.depth, '0');
-  assert.match(postRow(f, uuid(1)).querySelector('.thread-reply-context').textContent, /earlier post/);
-  assert.equal(postRow(f, uuid(2)).querySelector('.thread-author').textContent, 'AI');
-  assert.equal(postRow(f, uuid(3)).querySelector('.thread-author').textContent, 'You');
-  assert.equal(postRow(f, uuid(3)).querySelector('.thread-post-text').textContent, 'Literal <img src=x onerror=alert(1)> text');
-  assert.equal(postRow(f, uuid(3)).querySelector('img'), null);
-  assert.ok(postRow(f, uuid(3)).querySelector('.thread-time').textContent.length > 0);
-  assert.equal(postRow(f, uuid(3)).querySelector('.thread-time').getAttribute('datetime'), '2026-10-03T00:03:00.000Z');
+  assert.deepEqual([...thread.querySelectorAll('.thread-post-text')].slice(0, 3).map(row => row.textContent),
+    ['Comment 1', 'Comment 2', 'Literal <img src=x onerror=alert(1)> text']);
+  assert.equal(thread.querySelector('.thread-post img'), null);
+  assert.equal(thread.querySelector('.thread-post[data-depth]'), null);
+  assert.equal(thread.querySelector('.thread-reply-button'), null);
+  assert.equal(thread.querySelector('.thread-reply-target'), null);
+  assert.equal(commentRow(f, uuid(98)).querySelector('.thread-author').textContent, 'AI');
+  assert.equal(commentRow(f, uuid(99)).querySelector('.thread-author').textContent, 'You');
+  assert.ok(commentRow(f, uuid(97)).querySelector('.thread-time').textContent.length > 0);
+  assert.equal(commentRow(f, uuid(97)).querySelector('.thread-time').getAttribute('datetime'), '2026-10-03T00:03:00.000Z');
   const more = thread.querySelector('.thread-more');
   assert.equal(more.hidden, false);
   more.click(); await settle();
   assert.equal(thread.querySelectorAll('.thread-post').length, 27);
   assert.equal(more.hidden, true);
-  assert.equal(postRow(f, uuid(1)).dataset.depth, '1');
-  assert.equal(postRow(f, uuid(1)).querySelector('.thread-reply-context'), null);
-  assert.equal(postRow(f, uuid(26)).dataset.depth, '0');
+  assert.deepEqual([...thread.querySelectorAll('.thread-post-text')].map(row => row.textContent).slice(-2), ['Comment 26', 'Comment 27']);
 
-  postRow(f, uuid(26)).querySelector('.thread-reply-button').click();
-  const replyBox = thread.querySelector('.thread-reply-target');
-  assert.equal(replyBox.hidden, false);
-  assert.equal(replyBox.querySelector('.thread-reply-text').textContent, 'Replying to You: Parent on page two');
   const input = thread.querySelector('.thread-input');
-  f.input(input, '  Draft reply\nsecond line  ');
+  f.input(input, '  Draft comment\nsecond line  ');
   await settle();
   assert.equal(d.querySelector('#actionThread .thread-input'), input, 'the composer node is retained');
   d.getElementById('refresh').click(); await settle();
-  assert.equal(d.querySelector('#actionThread .thread-input').value, '  Draft reply\nsecond line  ');
-  assert.equal(replyBox.hidden, false);
+  assert.equal(d.querySelector('#actionThread .thread-input').value, '  Draft comment\nsecond line  ');
   f.dom.window.dispatchEvent(new f.dom.window.MessageEvent('message', {source: f.dom.window, data: {jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: {theme: 'dark'}}}));
-  assert.equal(d.querySelector('#actionThread .thread-input').value, '  Draft reply\nsecond line  ');
-  thread.querySelector('.thread-cancel-reply').click();
-  assert.equal(replyBox.hidden, true);
+  assert.equal(d.querySelector('#actionThread .thread-input').value, '  Draft comment\nsecond line  ');
 
   f.selectTag(); await settle();
   assert.equal(d.getElementById('actionThread').hidden, true);
   assert.equal(d.getElementById('catalogThread').hidden, true);
 });
 
-test('Thread posting and replying works for Actions and Projects and keeps invalid input from writing', async t => {
+test('Comment posting works for Actions and Projects and keeps invalid input from writing', async t => {
   const f = createFixture(); t.after(() => f.dom.window.close()); await settle();
   const d = f.dom.window.document;
   f.selectAction(); await settle();
   const thread = d.getElementById('actionThread');
   const input = thread.querySelector('.thread-input');
   const submit = thread.querySelector('.thread-post-button');
-  assert.equal(thread.querySelector('.thread-status').textContent, 'No posts yet.');
+  assert.equal(thread.querySelector('.thread-status').textContent, 'No comments yet.');
   assert.equal(submit.disabled, true);
   f.input(input, '   ');
   assert.equal(submit.disabled, true);
-  assert.match(thread.querySelector('.thread-validation').textContent, /Write a post/);
-  f.input(input, '  First post  ');
+  assert.match(thread.querySelector('.thread-validation').textContent, /Write a comment/);
+  f.input(input, '  First comment  ');
   assert.equal(submit.disabled, false);
   assert.equal(thread.querySelector('.thread-validation').hidden, true);
   submit.click(); await settle();
   assert.equal(thread.querySelectorAll('.thread-post').length, 1);
-  assert.equal(thread.querySelector('.thread-post-text').textContent, '  First post  ');
+  assert.equal(thread.querySelector('.thread-post-text').textContent, '  First comment  ');
   assert.equal(thread.querySelector('.thread-author').textContent, 'You');
+  assert.equal(thread.querySelector('.thread-post[data-depth]'), null);
   assert.equal(input.value, '');
   const host = await f.hostReady;
-  const first = (await host.invoke('list_item_thread', {item_id: f.action.id})).structuredContent.posts[0];
-  assert.equal(first.text, '  First post  ');
+  const first = (await host.invoke('list_item_comments', {item_id: f.action.id})).structuredContent.comments[0];
+  assert.equal(first.text, '  First comment  ');
   assert.deepEqual(first.author, {id: 'owner', kind: 'user'});
+  assert.equal(Object.hasOwn(first, 'reply_to'), false);
 
-  thread.querySelector('.thread-reply-button').click();
-  assert.equal(thread.querySelector('.thread-reply-target').hidden, false);
-  f.input(input, 'Reply body');
+  f.input(input, 'Second comment');
   submit.click(); await settle();
-  const rows = [...thread.querySelectorAll('.thread-post')];
-  assert.equal(rows.length, 2);
-  assert.equal(rows[1].dataset.depth, '1');
-  assert.equal(rows[1].querySelector('.thread-post-text').textContent, 'Reply body');
-  assert.equal(thread.querySelector('.thread-reply-target').hidden, true);
-  const stored = (await host.invoke('list_item_thread', {item_id: f.action.id})).structuredContent.posts;
+  assert.deepEqual([...thread.querySelectorAll('.thread-post-text')].map(row => row.textContent), ['  First comment  ', 'Second comment']);
+  const stored = (await host.invoke('list_item_comments', {item_id: f.action.id})).structuredContent.comments;
   assert.equal(stored.length, 2);
-  assert.equal(stored.find(row => row.text === 'Reply body').reply_to, first.id);
 
   f.selectProject(); await settle();
   assert.equal(d.getElementById('actionThread').hidden, true);
   const projectThread = d.getElementById('catalogThread');
   assert.equal(projectThread.hidden, false);
   const projectInput = projectThread.querySelector('.thread-input');
-  f.input(projectInput, 'Project thread note');
+  f.input(projectInput, 'Project comment');
   projectThread.querySelector('.thread-post-button').click(); await settle();
   assert.equal(projectThread.querySelectorAll('.thread-post').length, 1);
-  assert.equal(projectThread.querySelector('.thread-post-text').textContent, 'Project thread note');
-  const projectPosts = (await host.invoke('list_item_thread', {item_id: f.project.id})).structuredContent.posts;
-  assert.equal(projectPosts.length, 1);
-  assert.equal(projectPosts[0].text, 'Project thread note');
+  assert.equal(projectThread.querySelector('.thread-post-text').textContent, 'Project comment');
+  const projectComments = (await host.invoke('list_item_comments', {item_id: f.project.id})).structuredContent.comments;
+  assert.equal(projectComments.length, 1);
+  assert.equal(projectComments[0].text, 'Project comment');
 
   f.selectTag(); await settle();
   assert.equal(d.getElementById('actionThread').hidden, true);
   assert.equal(d.getElementById('catalogThread').hidden, true);
 });
 
-test('an unknown Thread post keeps the draft in the DOM and retries the exact Item change once', async t => {
+test('an unknown Comment post keeps the draft in the DOM and retries the exact Item change once', async t => {
   const f = createFixture(verificationWidgetHtml); t.after(() => f.dom.window.close()); await settle();
   const d = f.dom.window.document;
   f.selectAction(); await settle();
   const thread = d.getElementById('actionThread');
   const input = thread.querySelector('.thread-input');
-  f.input(input, ' Uncertain post ');
+  f.input(input, ' Uncertain comment ');
   d.getElementById('discardNext').checked = true;
   thread.querySelector('.thread-post-button').click(); await settle();
   for (const timer of [...f.timers.values()]) timer();
   await settle();
   assert.equal(d.getElementById('unknown').hidden, false);
   assert.equal(thread.querySelectorAll('.thread-post').length, 0);
-  assert.equal(thread.querySelector('.thread-input').value, ' Uncertain post ');
+  assert.equal(thread.querySelector('.thread-input').value, ' Uncertain comment ');
   const first = f.requests.filter(request => request.name === 'apply_item_change');
   assert.equal(first.length, 1);
+  assert.equal(first[0].args.change.kind, 'post_comment');
+  assert.equal(Object.hasOwn(first[0].args.change, 'reply_to'), false);
   d.getElementById('retry').click(); await settle();
   assert.equal(d.getElementById('unknown').hidden, true);
   assert.equal(thread.querySelectorAll('.thread-post').length, 1);
-  assert.equal(thread.querySelector('.thread-post-text').textContent, ' Uncertain post ');
+  assert.equal(thread.querySelector('.thread-post-text').textContent, ' Uncertain comment ');
   assert.equal(thread.querySelector('.thread-input').value, '');
   const writes = f.requests.filter(request => request.name === 'apply_item_change');
   assert.equal(writes.length, 2);

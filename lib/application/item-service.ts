@@ -42,12 +42,12 @@ function operations(args: Record<string, unknown>) {
   return inputs.map(object);
 }
 
-function threads(inputs: readonly Record<string, unknown>[], target: ItemReceipt | undefined) {
+function comments(inputs: readonly Record<string, unknown>[], target: ItemReceipt | undefined) {
   const items = new Set<string>();
-  for (const input of inputs) if (input.kind === 'post_thread') items.add(id(input.item_id));
+  for (const input of inputs) if (input.kind === 'post_comment') items.add(id(input.item_id));
   for (const row of target?.changes ?? []) {
     if (row.table === 'items' && !row.before && row.after) items.add(row.after.id);
-    if (row.table === 'posts') items.add((row.after ?? row.before)!.item_id);
+    if (row.table === 'comments') items.add((row.after ?? row.before)!.item_id);
   }
   return [...items];
 }
@@ -86,7 +86,7 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     const revision = writeRevision(args);
     exact(args, ['schemaVersion', 'expected_revision', ...changeKeys]);
     const inputs = operations(args);
-    const { head, snapshot } = await store.snapshot(threads(inputs, undefined));
+    const { head, snapshot } = await store.snapshot(comments(inputs, undefined));
     const context = contextAt(head, revision);
     const payload = canonical({ name: 'apply_item_change', arguments: { ...args, operation_id: previewOperation } });
     const { changes } = checkedReceipt(previewOperation, null, context, snapshot, planItemChanges(snapshot, inputs, context), payload);
@@ -109,7 +109,7 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     if (undo && (!target || target.receipt.undo_of !== null || JSON.parse(target.payload).name === 'undo_item_change'))
       fail('not_undoable', 'This operation cannot be undone.', 409);
     const inputs = undo ? [] : operations(args);
-    const { head, snapshot, targetVersions, alreadyUndone } = await store.snapshot(threads(inputs, target?.receipt), target?.receipt);
+    const { head, snapshot, targetVersions, alreadyUndone } = await store.snapshot(comments(inputs, target?.receipt), target?.receipt);
     const replay = await store.receipt(operation);
     if (replay !== null) return matchesReplay(replay, payload);
     const context = contextAt(head, revision);
@@ -173,9 +173,9 @@ export function createItemService({ store, access, now, changeScope, storeScope 
   /** Decides, against the current state, whether each receipt's Undo would lose a later change. */
   async function undoConflictsFor(page: readonly ItemReceipt[]): Promise<ItemFeedReceipt[]> {
     if (!page.length) return [];
-    const postItems = [...new Set(page.flatMap(row => row.changes.flatMap(delta =>
-      delta.table === 'posts' ? [(delta.after ?? delta.before)!.item_id] : [])))];
-    const { snapshot } = await store.snapshot(postItems);
+    const commentItems = [...new Set(page.flatMap(row => row.changes.flatMap(delta =>
+      delta.table === 'comments' ? [(delta.after ?? delta.before)!.item_id] : [])))];
+    const { snapshot } = await store.snapshot(commentItems);
     return page.map(row => ({ ...row, undo_conflict: itemUndoConflicts(snapshot, row.changes) }));
   }
 
@@ -226,11 +226,11 @@ export function createItemService({ store, access, now, changeScope, storeScope 
       case 'get_changes': return changes(args);
       case 'get_item_operation': return receipt(args);
       case itemPreviewTool: return preview(args);
-      case 'list_item_thread': {
+      case 'list_item_comments': {
         exact(args, ['item_id', 'after_id', 'limit']);
         const limit = args.limit === undefined ? 25 : integer(args.limit, 1, 50);
-        const posts = await store.thread(id(args.item_id), args.after_id === undefined ? '' : id(args.after_id), limit + 1);
-        return { posts: posts.slice(0, limit), next_id: posts.length > limit ? posts[limit - 1].id : null };
+        const comments = await store.comments(id(args.item_id), args.after_id === undefined ? '' : id(args.after_id), limit + 1);
+        return { comments: comments.slice(0, limit), next_id: comments.length > limit ? comments[limit - 1].id : null };
       }
       case 'list_item_perspectives': {
         exact(args, []);

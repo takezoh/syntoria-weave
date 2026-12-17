@@ -10,7 +10,7 @@ const encoder = new TextEncoder();
 export const serializedItemBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 
 export function assertItemCollectionBudget(snapshot: ItemSnapshot, changes: readonly ItemDelta[] = []) {
-  for (const table of ['items', 'posts', 'tags', 'assignments', 'perspectives'] as const) {
+  for (const table of ['items', 'comments', 'tags', 'assignments', 'perspectives'] as const) {
     const touched = changes.filter(row => row.table === table);
     if (changes.length && !touched.length) continue;
     let count = snapshot[table].length;

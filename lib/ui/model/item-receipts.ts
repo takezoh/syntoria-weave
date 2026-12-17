@@ -1,4 +1,4 @@
-import type {EntityDelta, Item, ItemFeedReceipt, ItemPerspective, ItemReceipt, ItemTagAssignment, ItemThreadPost, Tag} from '../../data/types';
+import type {EntityDelta, Item, ItemFeedReceipt, ItemPerspective, ItemReceipt, ItemTagAssignment, ItemComment, Tag} from '../../data/types';
 
 export type {ItemFeedReceipt, ItemReceipt} from '../../data/types';
 import type {UiPreview, UiResult} from './types';
@@ -40,7 +40,7 @@ export type ChangeFeedPage = Readonly<{
 export function receiptResult(receipt: ItemReceipt): UiResult {
   const changedIds: string[] = [];
   const actions: {id: string}[] = [];
-  const posts: ItemThreadPost[] = [];
+  const posts: ItemComment[] = [];
   const resolved: {project?: {id: string; created: boolean}; tag?: {id: string; created: boolean}} = {};
   for (const row of receipt.changes) {
     if (row.table === 'items') {
@@ -49,7 +49,7 @@ export function receiptResult(receipt: ItemReceipt): UiResult {
         changedIds.push(item.id);
         if (!row.before && row.after) actions.push({id: item.id});
       } else if (!row.before && row.after) resolved.project = {id: item.id, created: true};
-    } else if (row.table === 'posts' && row.after) posts.push(row.after);
+    } else if (row.table === 'comments' && row.after) posts.push(row.after);
     else if (row.table === 'tags' && !row.before && row.after) resolved.tag = {id: row.after.id, created: true};
   }
   return {
@@ -76,7 +76,7 @@ export function operationStatusResult(lookup: ItemOperationLookup): {status: 'ap
     : {status: 'not_observed'};
 }
 
-/** Splits one receipt's deltas by record kind. Thread posts have no feed line and are skipped. */
+/** Splits one receipt's deltas by record kind. Comments have no feed line and are skipped. */
 function feedChanges(receipt: ItemReceipt): ChangeFeedItem['changes'] {
   const actions: EntityDelta<Item>[] = [];
   const projects: EntityDelta<Item>[] = [];

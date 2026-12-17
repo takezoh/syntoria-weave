@@ -276,10 +276,9 @@ export type Item = Readonly<{
 
 export type ItemActor = Readonly<{ id: string; kind: 'user' | 'bot' }>;
 export type ItemProvenanceActor = Readonly<{ id: string | null; kind: ItemActor['kind'] | 'client' }>;
-export type ItemThreadPost = Readonly<{
+export type ItemComment = Readonly<{
   id: string;
   item_id: string;
-  reply_to: string | null;
   text: string;
   author: ItemActor;
   created_at: string;
@@ -289,14 +288,14 @@ export type ItemTagAssignment = Readonly<{ item_id: string; tag_id: string; revi
 export type ItemPerspective = Readonly<{ definition: Perspective; type: ItemType | null }>;
 export type ItemSnapshot = Readonly<{
   items: readonly Item[];
-  posts: readonly ItemThreadPost[];
+  comments: readonly ItemComment[];
   tags: readonly Tag[];
   assignments: readonly ItemTagAssignment[];
   perspectives: readonly ItemPerspective[];
 }>;
 export type ItemDelta =
   | (EntityDelta<Item> & { readonly table: 'items' })
-  | (EntityDelta<ItemThreadPost> & { readonly table: 'posts' })
+  | (EntityDelta<ItemComment> & { readonly table: 'comments' })
   | (EntityDelta<Tag> & { readonly table: 'tags' })
   | (EntityDelta<ItemTagAssignment> & { readonly table: 'assignments' })
   | (EntityDelta<ItemPerspective> & { readonly table: 'perspectives' });

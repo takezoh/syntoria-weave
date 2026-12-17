@@ -48,10 +48,10 @@ function d1Fixture(t) {
   };
 }
 
-function fixture(t, create) {
+function fixture(t, create, clock = () => now) {
   const result = create(t);
   const invoke = createItemService({
-    store: result.store, access: credential, now: () => now,
+    store: result.store, access: credential, now: clock,
     changeScope: async epoch => createHash('sha256').update(epoch).digest('base64url'), storeScope: async () => 'owner',
   });
   const apply = (op, revision, change) => ({
@@ -81,12 +81,12 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
     assert.deepEqual(events(), [1, 2]);
   });
 
-  test(adapter + ' shares one identity across conversion, Thread, tags, Undo and feed', async t => {
+  test(adapter + ' shares one identity across conversion, Comments, tags, Undo and feed', async t => {
     const { invoke, write, undo, events } = fixture(t, create);
     const initial = await invoke('list_items', {});
     await write(10, 0, { kind: 'put_item', id: key(1), title: 'Scope', type: 'project', project_order: 7 });
     await write(11, 1, { kind: 'put_item', id: key(2), title: 'Member', project_id: key(1), parent_id: key(1) });
-    await write(12, 2, { kind: 'post_thread', id: key(3), item_id: key(1), text: 'Decision' });
+    await write(12, 2, { kind: 'post_comment', id: key(3), item_id: key(1), text: 'Decision' });
     await write(13, 3, { kind: 'put_tag', id: key(4), name: 'Context' });
     await write(14, 4, { kind: 'set_item_tag', item_id: key(1), tag_id: key(4), assigned: true });
     const change = { kind: 'put_item', id: key(1), type: 'action' };
@@ -98,7 +98,7 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
       [key(1), 'project', null, null], [key(2), 'action', key(1), key(1)],
     ]);
     assert.equal(final.items[0].project_order, 7);
-    assert.deepEqual((await invoke('list_item_thread', { item_id: key(1) })).posts.map(post => post.text), ['Decision']);
+    assert.deepEqual((await invoke('list_item_comments', { item_id: key(1) })).comments.map(post => post.text), ['Decision']);
     assert.deepEqual((await invoke('get_changes', { cursor: initial.change_cursor })).changes.map(row => row.revision), [1, 2, 3, 4, 5, 6, 7]);
     assert.deepEqual(events(), [1, 2, 3, 4, 5, 6, 7]);
     assert.deepEqual((await invoke('list_items', { inbox: true })).items, []);
@@ -151,8 +151,8 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
       { kind: 'put_tag', id: key(3), name: 'Context' },
       { kind: 'set_item_tag', item_id: key(2), tag_id: key(3), assigned: true },
       { kind: 'put_perspective', id: key(4), name: 'Tagged', query: view },
-      { kind: 'post_thread', id: key(5), item_id: key(2), text: 'First post' },
-      { kind: 'post_thread', id: key(6), item_id: key(1), text: 'A separate Thread' },
+      { kind: 'post_comment', id: key(5), item_id: key(2), text: 'First post' },
+      { kind: 'post_comment', id: key(6), item_id: key(1), text: 'A separate Comment' },
     ];
     const args = { schemaVersion: 2, expected_revision: 0, changes };
     const preview = await invoke('preview_item_change', args);
@@ -160,7 +160,7 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
     assert.equal((await invoke('list_items', {})).revision, 0);
     assert.deepEqual(await invoke('get_item_operation', { operation_id: key(200) }), { status: 'unknown' });
     await assert.rejects(invoke('apply_item_change', { ...args, operation_id: key(200),
-      changes: [...changes, { kind: 'post_thread', id: key(7), item_id: key(9), text: 'Missing item' }],
+      changes: [...changes, { kind: 'post_comment', id: key(7), item_id: key(9), text: 'Missing item' }],
     }), { code: 'not_found' });
     assert.deepEqual(events(), []);
     assert.deepEqual((await invoke('list_items', {})).items, []);
@@ -178,8 +178,8 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
     assert.deepEqual((await invoke('query_item_perspective', { query: {
       where: { not: view.where }, order_by: [{ field: 'title', direction: 'desc' }],
     } })).items.map(row => row.id), [key(1)]);
-    assert.deepEqual((await invoke('list_item_thread', { item_id: key(2) })).posts.map(row => row.id), [key(5)]);
-    assert.deepEqual((await invoke('list_item_thread', { item_id: key(1) })).posts.map(row => row.id), [key(6)]);
+    assert.deepEqual((await invoke('list_item_comments', { item_id: key(2) })).comments.map(row => row.id), [key(5)]);
+    assert.deepEqual((await invoke('list_item_comments', { item_id: key(1) })).comments.map(row => row.id), [key(6)]);
     await undo(201, 1, 200);
     assert.deepEqual((await invoke('list_items', {})).items, []);
     assert.deepEqual((await invoke('list_item_tags', {})).tags, []);
@@ -241,6 +241,42 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
     assert.deepEqual(await write(10, 0, change), first);
     await assert.rejects(write(10, 0, { ...change, title: 'Changed input' }), { code: 'operation_id_reused' });
     assert.deepEqual(events(), [1]);
+  });
+}
+
+for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 Item adapter on SQLite', d1Fixture]]) {
+  test(adapter + ' stores flat Comments per Item in chronological order and pages by comment', async t => {
+    let clock = now;
+    const { invoke, write } = fixture(t, create, () => clock);
+    const writeAt = (at, op, revision, change) => { clock = at; return write(op, revision, change); };
+    await writeAt('2025-12-31T00:00:00.000Z', 10, 0, { kind: 'put_item', id: key(1), title: 'First' });
+    await writeAt('2025-12-31T00:00:00.000Z', 11, 1, { kind: 'put_item', id: key(2), title: 'Second' });
+    await writeAt('2026-01-03T00:00:00.000Z', 12, 2, { kind: 'post_comment', id: key(9), item_id: key(1), text: 'Latest' });
+    await writeAt('2026-01-01T00:00:00.000Z', 13, 3, { kind: 'post_comment', id: key(2), item_id: key(1), text: 'Earliest' });
+    await writeAt('2026-01-02T00:00:00.000Z', 14, 4, { kind: 'post_comment', id: key(5), item_id: key(1), text: 'Middle' });
+    await writeAt('2026-01-02T00:00:00.000Z', 15, 5, { kind: 'post_comment', id: key(4), item_id: key(2), text: 'Other Item' });
+    const all = await invoke('list_item_comments', { item_id: key(1) });
+    assert.deepEqual(all.comments.map(row => [row.id, row.text, row.created_at]), [
+      [key(2), 'Earliest', '2026-01-01T00:00:00.000Z'],
+      [key(5), 'Middle', '2026-01-02T00:00:00.000Z'],
+      [key(9), 'Latest', '2026-01-03T00:00:00.000Z'],
+    ]);
+    assert.equal(all.comments.every(row => Object.keys(row).sort().join(',') === 'author,created_at,id,item_id,revision,text'), true);
+    assert.equal(all.next_id, null);
+    const first = await invoke('list_item_comments', { item_id: key(1), limit: 1 });
+    assert.deepEqual(first.comments.map(row => row.id), [key(2)]);
+    assert.equal(first.next_id, key(2));
+    const second = await invoke('list_item_comments', { item_id: key(1), after_id: first.next_id, limit: 1 });
+    assert.deepEqual(second.comments.map(row => row.id), [key(5)]);
+    assert.equal(second.next_id, key(5));
+    const third = await invoke('list_item_comments', { item_id: key(1), after_id: second.next_id, limit: 2 });
+    assert.deepEqual(third.comments.map(row => row.id), [key(9)]);
+    assert.equal(third.next_id, null);
+    assert.deepEqual((await invoke('list_item_comments', { item_id: key(2) })).comments.map(row => row.text), ['Other Item']);
+    await assert.rejects(invoke('list_item_comments', { item_id: key(1), after_id: key(8) }), { code: 'not_found' });
+    await assert.rejects(invoke('list_item_comments', { item_id: key(8) }), { code: 'not_found' });
+    await assert.rejects(writeAt('2026-01-04T00:00:00.000Z', 16, 6,
+      { kind: 'post_comment', id: key(3), item_id: key(1), text: 'Reply', reply_to: key(2) }), { code: 'invalid_input' });
   });
 }
 
