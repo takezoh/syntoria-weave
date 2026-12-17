@@ -29,7 +29,7 @@ const targetTables = {
   item_head: ['user_id', 'revision', 'epoch'],
   item_credentials: ['issuer', 'subject', 'channel', 'actor_id', 'actor_kind', 'version', 'enabled', 'can_write'],
   items: ['user_id', 'id', 'type', 'parent_id', 'project_id', 'status', 'title_key', 'revision', 'body'],
-  thread_posts: ['user_id', 'item_id', 'id', 'reply_to', 'revision', 'body'],
+  comments: ['user_id', 'item_id', 'id', 'created_at', 'revision', 'body'],
   tags: ['user_id', 'id', 'parent_id', 'title_key', 'revision', 'body'],
   tag_assignments: ['user_id', 'item_id', 'tag_id', 'revision'],
   perspectives: ['user_id', 'id', 'revision', 'body'],
@@ -147,7 +147,7 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
     'state.collaboration_history': transfer.tables['state.collaboration_history'].length,
     'state.operations': 0,
   };
-  const snapshot = { items: [], tags: [], assignments: [], perspectives: [], posts: [], legacyPerspectives: [],
+  const snapshot = { items: [], tags: [], assignments: [], perspectives: [], comments: [], legacyPerspectives: [],
     revisions: [], rowRevision: 0, catalog: [] };
   const sourceKeys = new Set();
   for (const [table, rows] of Object.entries(transfer.tables)) {
@@ -238,7 +238,7 @@ async function createEmptyDatabase(path) {
   await file.close();
   const database = new DatabaseSync(path);
   try {
-    for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql'])
+    for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql'])
       database.exec(await readFile(new URL('../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
     return database;
   } catch (error) {
@@ -446,9 +446,9 @@ function orderD1TransferRows(table, rows) {
       key = row => row.id;
       parents = row => [row.parent_id];
       break;
-    case 'thread_posts':
+    case 'comments':
       key = row => canonical([row.item_id, row.id]);
-      parents = row => [row.reply_to === null ? null : canonical([row.item_id, row.reply_to])];
+      parents = () => [];
       break;
     case 'operation_receipts':
       key = row => row.operation_id;

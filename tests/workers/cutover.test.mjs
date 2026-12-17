@@ -116,7 +116,7 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   assert.equal(JSON.stringify(dependentStage.tables).includes(compensation), false);
   assert.equal(dependentStage.tables.item_head[0].revision, 4);
   assert.equal(stage.findings.length, 0);
-  assert.equal(stage.tables.thread_posts.length, 0);
+  assert.equal(stage.tables.comments.length, 0);
   assert.deepEqual(new Set(stage.tables.imported_operation_ids?.map(row => row.operation_id)), new Set([add, edit]));
   assert.equal(stage.tables.legacy_records.some(row => row.source_table === 'state.operations'), false);
   assert(stage.tables.imported_operation_ids.every(row => Object.keys(row).sort().join(',') === 'operation_id,user_id'));
@@ -124,7 +124,7 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
 
   const candidate = new DatabaseSync(':memory:');
   t.after(() => candidate.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql']) {
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql']) {
     candidate.exec(await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   }
   writeTables(candidate, stage.tables);
@@ -164,8 +164,8 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
     }), env);
     return (await res.json()).result.structuredContent;
   };
-  const thread = await rpc('list_item_thread', { item_id: item });
-  assert.deepEqual(thread, { posts: [], next_id: null });
+  const comments = await rpc('list_item_comments', { item_id: item });
+  assert.deepEqual(comments, { comments: [], next_id: null });
   assert.deepEqual(await rpc('get_item_operation', { operation_id: proposalOp }), { status: 'unknown' });
   const oldUndo = { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 3, undo_of: edit };
   const modernEdit = { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 3,
@@ -207,15 +207,15 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
   assert(wrongTarget.findings.some(row => row.code === 'target_table_mismatch' && row.key === 'legacy_records'));
   assert.throws(() => releaseFences(corrupted, wrongTarget, signoff(wrongTarget), at), /cutover_blocked/);
 
-  // Former linkage does not constrain the Item; new Thread content remains a normal Item operation.
+  // Former linkage does not constrain the Item; new Comment content remains a normal Item operation.
   const converted = await rpc('apply_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 5,
     change: { kind: 'put_item', id: item, type: 'project' } });
   assert.equal(converted.changes[0].after.type, 'project');
   const posted = await rpc('apply_item_change', { schemaVersion: 2, operation_id: crypto.randomUUID(), expected_revision: 6,
-    change: { kind: 'post_thread', id: crypto.randomUUID(), item_id: item, text: 'Independent Thread' } });
-  assert.equal(posted.changes[0].after.text, 'Independent Thread');
+    change: { kind: 'post_comment', id: crypto.randomUUID(), item_id: item, text: 'Independent Comment' } });
+  assert.equal(posted.changes[0].after.text, 'Independent Comment');
   const operations = readTables(candidate);
-  assert.equal(operations.thread_posts.length, 1);
+  assert.equal(operations.comments.length, 1);
   operations.item_subscriptions.push({ user_id: user, id: 'synthetic-new-sub', generation: 1, enabled: 1, after_revision: 6, receiver_id: 'fixture' });
   const unfinishedBackup = createBackup(operations);
   const unfinishedRestore = restoreBackup(unfinishedBackup, { owner_id: user, credentials: [] }, 'after-undo');

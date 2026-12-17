@@ -1,6 +1,7 @@
 import type {HostPort} from '../ports';
 import type {UiPreview, UiResult, UiSnapshot} from '../model/types';
 import {PREVIEW_ITEM_ID, changeArguments, planItemWrite} from '../model/item-changes';
+import {validCommentPage} from '../model/comment';
 import {changeFeedPage, operationStatusResult, previewResult, receiptResult, resolvedOnlyResult, type ChangeFeedPage, type ItemChangesPage, type ItemFeedReceipt, type ItemOperationLookup, type ItemReceipt} from '../model/item-receipts';
 import {projectItemSnapshot, type Item, type ItemPerspective, type ItemRead, type ItemTagAssignment, type Tag} from '../model/item-projection';
 import {createToolClient} from './tool-client';
@@ -133,6 +134,15 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
         const before = input.before_revision === undefined ? null : input.before_revision as number;
         const read = await readHistory();
         return changeFeedPage(read.receipts, read.head, before, input.limit as number) satisfies ChangeFeedPage;
+      }
+      case 'list_comments': {
+        const itemId = input.itemId;
+        const after = input.after;
+        if (typeof itemId !== 'string' || itemId === '') throw failure('invalid_input', 'An Item is required to read its Comments.');
+        if (after !== undefined && after !== null && typeof after !== 'string') throw failure('invalid_input', 'A comment cursor must be text.');
+        const page = await item('list_item_comments', after ? {item_id: itemId, after_id: after} : {item_id: itemId});
+        if (!validCommentPage(page)) throw failure('unavailable', 'The Comments could not be read.');
+        return page;
       }
       default: throw failure('invalid_input', 'This operation is not supported.');
     }

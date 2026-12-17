@@ -71,7 +71,7 @@ test('built Web and Bot Workers share D1, reject a competing revision, and roll 
   const boundDatabase = await mf.getD1Database('DATA', 'items-bound');
   const d1Statements = (db, sql) => sql.trim().split(/;\s*\n/u).map(line => line.trim()).filter(Boolean).map(line => db.prepare(line));
   const capacityDatabases = await Promise.all(capacityFixtures.map(name => mf.getD1Database('DATA', name)));
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql']) {
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql']) {
     const schema = await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8');
     for (const db of [database, restoredDatabase, boundDatabase, ...capacityDatabases]) await db.batch(d1Statements(db, schema));
   }

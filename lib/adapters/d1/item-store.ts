@@ -2,7 +2,7 @@ import type {
   ItemAccess, ItemCommit, ItemHead, StoredItemReceipt, ItemStore,
 } from '../../application/item-ports';
 import { itemDeltaKey } from '../../domain/item';
-import type { Item, ItemDelta, ItemPerspective, ItemReceipt, ItemTagAssignment, ItemThreadPost, Tag } from '../../data/types';
+import type { Item, ItemComment, ItemDelta, ItemPerspective, ItemReceipt, ItemTagAssignment, Tag } from '../../data/types';
 import { MAX_ITEM_COLLECTION_BYTES, MAX_ITEM_ROWS } from '../../domain/item-budget';
 import { fail } from '../../domain/values';
 
@@ -60,12 +60,12 @@ function snapshotBodies<T>(rows: readonly unknown[]): T[] {
   return bodies<T>(rows);
 }
 
-function boundedBodies(session: D1DatabaseSession, table: 'items' | 'thread_posts' | 'tags' | 'perspectives',
-  user: string, postItems: readonly string[] = []) {
-  const where = table === 'thread_posts' ? 'user_id=? AND item_id IN (SELECT value FROM json_each(?))' : 'user_id=?';
+function boundedBodies(session: D1DatabaseSession, table: 'items' | 'comments' | 'tags' | 'perspectives',
+  user: string, commentItems: readonly string[] = []) {
+  const where = table === 'comments' ? 'user_id=? AND item_id IN (SELECT value FROM json_each(?))' : 'user_id=?';
   return session.prepare(`SELECT CASE WHEN SUM(length(CAST(body AS BLOB))) OVER () <= ? THEN body END AS body
     FROM (SELECT id,body FROM ${table} WHERE ${where} ORDER BY id LIMIT ?) ORDER BY id`)
-    .bind(MAX_ITEM_COLLECTION_BYTES, user, ...(table === 'thread_posts' ? [JSON.stringify(postItems)] : []), MAX_ITEM_ROWS + 1);
+    .bind(MAX_ITEM_COLLECTION_BYTES, user, ...(table === 'comments' ? [JSON.stringify(commentItems)] : []), MAX_ITEM_ROWS + 1);
 }
 
 function itemStatement(db: D1DatabaseSession, user: string, change: ItemDelta): D1PreparedStatement {
@@ -78,13 +78,13 @@ function itemStatement(db: D1DatabaseSession, user: string, change: ItemDelta): 
       title_key=excluded.title_key, revision=excluded.revision, body=excluded.body`)
       .bind(user, row.id, row.type, row.parent_id, row.project_id, row.status, JSON.stringify(row.title), row.revision, JSON.stringify(row));
   }
-  if (change.table === 'posts') {
+  if (change.table === 'comments') {
     const row = change.after;
-    if (!row) return db.prepare('DELETE FROM thread_posts WHERE user_id=? AND item_id=? AND id=?')
+    if (!row) return db.prepare('DELETE FROM comments WHERE user_id=? AND item_id=? AND id=?')
       .bind(user, change.before!.item_id, change.before!.id);
-    return db.prepare(`INSERT INTO thread_posts (user_id,item_id,id,reply_to,revision,body) VALUES (?,?,?,?,?,?)
-      ON CONFLICT(user_id,item_id,id) DO UPDATE SET reply_to=excluded.reply_to, revision=excluded.revision, body=excluded.body`)
-      .bind(user, row.item_id, row.id, row.reply_to, row.revision, JSON.stringify(row));
+    return db.prepare(`INSERT INTO comments (user_id,item_id,id,created_at,revision,body) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(user_id,item_id,id) DO UPDATE SET created_at=excluded.created_at, revision=excluded.revision, body=excluded.body`)
+      .bind(user, row.item_id, row.id, row.created_at, row.revision, JSON.stringify(row));
   }
   if (change.table === 'tags') {
     const row = change.after;
@@ -161,15 +161,24 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       ]);
       return { head: requiredHead(head), items: bodies<Item>(rows) };
     },
-    async thread(item, after, limit) {
+    async comments(item, afterId, limit) {
       const session = primary();
-      const [existing, rows] = await scopedRead(session, [
-        session.prepare('SELECT 1 FROM items WHERE user_id=? AND id=?').bind(user, item),
-        session.prepare('SELECT body FROM thread_posts WHERE user_id=? AND item_id=? AND id>? ORDER BY id LIMIT ?')
-          .bind(user, item, after, limit),
-      ]);
-      if (!existing.length) fail('not_found', 'Item does not exist.', 404);
-      return bodies<ItemThreadPost>(rows);
+      const statements = [session.prepare('SELECT 1 FROM items WHERE user_id=? AND id=?').bind(user, item)];
+      if (afterId) statements.push(session.prepare('SELECT 1 FROM comments WHERE user_id=? AND item_id=? AND id=?').bind(user, item, afterId));
+      statements.push(afterId
+        ? session.prepare(`SELECT body FROM comments WHERE user_id=? AND item_id=?
+            AND (created_at > (SELECT created_at FROM comments WHERE user_id=? AND item_id=? AND id=?)
+              OR (created_at = (SELECT created_at FROM comments WHERE user_id=? AND item_id=? AND id=?)
+                AND (revision > (SELECT revision FROM comments WHERE user_id=? AND item_id=? AND id=?)
+                  OR (revision = (SELECT revision FROM comments WHERE user_id=? AND item_id=? AND id=?) AND id > ?))))
+            ORDER BY created_at, revision, id LIMIT ?`)
+          .bind(user, item, user, item, afterId, user, item, afterId,
+            user, item, afterId, user, item, afterId, afterId, limit)
+        : session.prepare('SELECT body FROM comments WHERE user_id=? AND item_id=? ORDER BY created_at, revision, id LIMIT ?').bind(user, item, limit));
+      const results = await scopedRead(session, statements);
+      if (!results[0].length) fail('not_found', 'Item does not exist.', 404);
+      if (afterId && results[1].length === 0) fail('not_found', 'Comment does not exist.', 404);
+      return bodies<ItemComment>(results[afterId ? 2 : 1]);
     },
     async perspectives() {
       const session = primary();
@@ -183,12 +192,12 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       ]);
       return { revision: requiredHead(head).revision, tags: snapshotBodies<Tag>(tags), assignments: checkedAssignments(links) };
     },
-    async snapshot(postItems, undoTarget) {
+    async snapshot(commentItems, undoTarget) {
       const session = primary();
-      const [head, items, posts, tags, assignments, perspectives, versions, undone] = await scopedRead(session, [
+      const [head, items, comments, tags, assignments, perspectives, versions, undone] = await scopedRead(session, [
         headStatement(session),
         boundedBodies(session, 'items', user),
-        boundedBodies(session, 'thread_posts', user, postItems),
+        boundedBodies(session, 'comments', user, commentItems),
         boundedBodies(session, 'tags', user),
         assignmentStatement(session),
         perspectiveStatement(session),
@@ -201,7 +210,7 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
         head: requiredHead(head),
         snapshot: {
           items: snapshotBodies<Item>(items),
-          posts: snapshotBodies<ItemThreadPost>(posts),
+          comments: snapshotBodies<ItemComment>(comments),
           tags: snapshotBodies<Tag>(tags),
           assignments: checkedAssignments(assignments),
           perspectives: snapshotBodies<ItemPerspective>(perspectives),

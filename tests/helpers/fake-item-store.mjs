@@ -3,7 +3,7 @@ import { fail } from '../../lib/domain/values.ts';
 
 export function createFakeItemStore() {
   let head = { revision: 0, epoch: 'test-epoch', write_fenced: 0, fence_generation: 0 };
-  let snapshot = { items: [], posts: [], tags: [], assignments: [], perspectives: [] };
+  let snapshot = { items: [], comments: [], tags: [], assignments: [], perspectives: [] };
   const receipts = new Map();
   const importedOperations = new Set();
   const versions = new Map();
@@ -23,10 +23,20 @@ export function createFakeItemStore() {
         || (item.type === 'action' && item.project_id === null && ['active', 'on-hold'].includes(item.status))));
       return { head: { ...head }, items: items.sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit) };
     },
-    async thread(item, after, limit) {
+    async comments(item, afterId, limit) {
       if (!snapshot.items.some(row => row.id === item)) fail('not_found', 'Item does not exist.', 404);
-      return snapshot.posts.filter(post => post.item_id === item && post.id > after)
-        .sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit);
+      const rows = snapshot.comments.filter(comment => comment.item_id === item);
+      let anchor = null;
+      if (afterId) {
+        anchor = rows.find(comment => comment.id === afterId) ?? null;
+        if (!anchor) fail('not_found', 'Comment does not exist.', 404);
+      }
+      return rows.filter(comment => !anchor || comment.created_at > anchor.created_at
+          || (comment.created_at === anchor.created_at && (comment.revision > anchor.revision
+            || (comment.revision === anchor.revision && comment.id > anchor.id))))
+        .sort((a, b) => a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1
+          : a.revision - b.revision || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .slice(0, limit);
     },
     async perspectives() { return snapshot.perspectives; },
     async tags() {
@@ -35,11 +45,11 @@ export function createFakeItemStore() {
         a.item_id.localeCompare(b.item_id) || a.tag_id.localeCompare(b.tag_id));
       return { revision: head.revision, tags, assignments };
     },
-    async snapshot(postItems = [], undoTarget) {
+    async snapshot(commentItems = [], undoTarget) {
       const target = undoTarget?.operation_id;
       return {
         head: { ...head },
-        snapshot: { ...snapshot, posts: snapshot.posts.filter(post => postItems.includes(post.item_id)) },
+        snapshot: { ...snapshot, comments: snapshot.comments.filter(comment => commentItems.includes(comment.item_id)) },
         targetVersions: [...versions].filter(([, revision]) => revision === undoTarget?.revision).map(([key]) => key),
         alreadyUndone: target !== undefined && [...receipts.values()].some(({ receipt }) =>
           receipt.undo_of === target),

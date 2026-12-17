@@ -5,7 +5,7 @@ import { orderItemsForView } from '../../lib/domain/order.ts';
 
 const ids = Array.from({ length: 9 }, (_, i) => `0000000${i}-0000-4000-8000-000000000000`);
 const now = '2026-01-01T00:00:00.000Z';
-const basis = { items: [], posts: [], assignments: [], tags: [], perspectives: [] };
+const basis = { items: [], comments: [], assignments: [], tags: [], perspectives: [] };
 const context = revision => ({ revision, now, actor: { id: 'synthetic-editor', kind: 'user' } });
 const createItem = (snapshot, id, fields = {}, revision = 1) => planItemChange(snapshot, {
   kind: 'put_item', id, title: id, ...fields,
@@ -54,13 +54,13 @@ test('Item perspectives order projects by project rank and keep working when a m
     .map(item => item.id), [member.id, peer.id]);
 });
 
-test('containment controls completion and Defer while explicit membership and Thread links stay intact', () => {
+test('containment controls completion and Defer while explicit membership and Comments stay intact', () => {
   const root = createItem(basis, ids[0], { type: 'project', defer_date: '2026-01-03', timezone: 'Asia/Tokyo' });
   const child = createItem({ ...basis, items: [root] }, ids[1], { parent_id: root.id, status: 'on-hold' });
   const member = createItem({ ...basis, items: [root, child] }, ids[2], { project_id: root.id });
   const before = { ...basis, items: [root, child, member] };
-  const post = planItemChange(before, { kind: 'post_thread', id: ids[3], item_id: root.id, text: 'Exact\ncontext' }, context(2))[0].after;
-  const snapshot = { ...before, posts: [post] };
+  const comment = planItemChange(before, { kind: 'post_comment', id: ids[3], item_id: root.id, text: 'Exact\ncontext' }, context(2))[0].after;
+  const snapshot = { ...before, comments: [comment] };
   const perspective = { type: null, definition: { definition_version: 2, query: {} } };
   const rows = evaluateItemPerspective(snapshot, perspective, now);
   assert.deepEqual(rows.map(row => [row.id, row.is_deferred]), [[root.id, true], [child.id, true], [member.id, false]]);
@@ -70,12 +70,12 @@ test('containment controls completion and Defer while explicit membership and Th
     [root.id, 'action', 'completed'], [child.id, 'action', 'completed'],
   ]);
   assert.throws(() => planItemChange(snapshot, {
-    kind: 'post_thread', id: ids[4], item_id: member.id, reply_to: post.id, text: 'Wrong thread',
-  }, context(3)), { code: 'not_found' });
+    kind: 'post_comment', id: ids[4], item_id: member.id, reply_to: comment.id, text: 'Replies are not part of a Comment',
+  }, context(3)), { code: 'invalid_input' });
   assert.throws(() => planItemChange(snapshot, {
     kind: 'put_item', id: root.id, parent_id: member.id,
   }, context(3)), { code: 'cycle' });
-  assert.equal(snapshot.posts[0].text, 'Exact\ncontext');
+  assert.equal(snapshot.comments[0].text, 'Exact\ncontext');
   assert.equal(snapshot.items[1].status, 'on-hold');
 });
 

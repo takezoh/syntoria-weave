@@ -12,8 +12,7 @@ erDiagram
   ITEM_HEAD ||--o{ OPERATION_RECEIPT : owns
   ITEM o|--o{ ITEM : "contains via parent_id"
   ITEM o|--o{ ITEM : "groups via project_id"
-  ITEM ||--o{ THREAD_POST : holds
-  THREAD_POST o|--o{ THREAD_POST : "receives replies in one Item"
+  ITEM ||--o{ COMMENT : holds
   ITEM ||--o{ TAG_ASSIGNMENT : receives
   TAG ||--o{ TAG_ASSIGNMENT : labels
   TAG o|--o{ TAG : contains
@@ -24,9 +23,9 @@ The Item ID identifies a record in the owner’s store. `type` classifies the re
 
 `parent_id` establishes containment. `project_id` records explicit membership. Either reference can point to either Item type. Changing one reference leaves the other intact. An Item keeps both references when a target changes type. The union of both edges must be acyclic. Projects under the same parent have distinct titles.
 
-An active or on-hold Action with no explicit membership qualifies for Inbox. Containment does not imply membership. Completing an Item completes its descendants through `parent_id`. A completed Item cannot have an unfinished immediate child. Defer affects the read projection of descendants and preserves their dates. A date-only Defer resolves to 09:00 in the supplied time zone. Dropping an Item preserves its identity, Thread, and relationships.
+An active or on-hold Action with no explicit membership qualifies for Inbox. Containment does not imply membership. Completing an Item completes its descendants through `parent_id`. A completed Item cannot have an unfinished immediate child. Defer affects the read projection of descendants and preserves their dates. A date-only Defer resolves to 09:00 in the supplied time zone. Dropping an Item preserves its identity, Comments, and relationships.
 
-A Thread belongs to its Item. Replies target an existing post on the same Item. The verified actor authors the post. A Tag has an optional parent Tag. A Tag assignment references an Item and a Tag. Assignments are direct. Type conversion preserves them.
+Comments belong to their Item as a flat chronological list of posts. The verified actor authors each comment; comments have no reply reference. A Tag has an optional parent Tag. A Tag assignment references an Item and a Tag. Assignments are direct. Type conversion preserves them.
 
 A Perspective saves a query and an optional Item type. Evaluation reads the current Item graph, Tag assignments, and the supplied instant. A query can match explicit membership or Tags and include descendants of its reference. Results keep stable Item IDs. A saved query can continue to reference an Item after the target changes type.
 
@@ -34,7 +33,7 @@ A Perspective saves a query and an optional Item type. Evaluation reads the curr
 
 Web and MCP writes use schema version 2, an operation ID, and the expected store revision. A preview reads the same planner at one revision without saving. A write can contain an ordered batch with one receipt. The service checks the current receipt before planning a change. A replay with the same canonical input returns the saved receipt. Different input with the same operation ID fails.
 
-A commit advances the store revision and saves changed records, record version markers, the receipt, and the outbox event in one transaction. The receipt records the actor and before and after values. Undo applies to changes committed in the Item store. It checks the relevant record versions and current references and writes a new receipt. Undo fails when it would discard a later edit or leave a Thread reply, Tag assignment, Perspective reference, or Item edge dangling.
+A commit advances the store revision and saves changed records, record version markers, the receipt, and the outbox event in one transaction. The receipt records the actor and before and after values. Undo applies to changes committed in the Item store. It checks the relevant record versions and current references and writes a new receipt. Undo fails when it would discard a later edit or leave a Comment, Tag assignment, Perspective reference, or Item edge dangling.
 
 `list_items` returns a store scope, revision, and change cursor. Subsequent snapshot pages use the same cursor. `get_changes` returns contiguous receipts through a fixed upper revision. A stale epoch or missing history requires a new snapshot. The Bot applies the Item deltas and advances its local cursor in one SQLite transaction. A Queue webhook or MCP live notification hints that a caller should reread the feed. The notification contains the committed revision. A live notification also includes the owner- and epoch-scoped cursor.
 
@@ -46,7 +45,7 @@ See the [Item MCP operations](item-mcp-api.md) for tool arguments and workflows.
 | --- | --- |
 | Store and credentials | The singleton `item_head` binds the immutable source owner ID to one revision and epoch. `item_credentials` records the issuer, subject, channel, actor, version, status, and write capability of each allowed credential. `migration_fences` blocks writes for an unreconciled epoch. |
 | Item | `items` has a composite primary key on `(user_id, id)`. Same-owner foreign keys protect `parent_id` and `project_id`. Partial unique indexes protect Project titles under a parent or at the root. Indexed columns support owner reads and graph lookups. The body holds the full typed record. |
-| Thread | `thread_posts` uses `(user_id, item_id, id)`. The reply foreign key uses the same owner and Item. The body holds text and actor information. |
+| Comment | `comments` uses `(user_id, item_id, id)` with a created-at, revision, ID timeline index and an owner-scoped foreign key to its Item. The body holds text and actor information. Migration 0008 renames the old `thread_posts` rows into flat comments, dropping reply references while keeping text, author, time, and ID. |
 | Tags | `tags` holds definitions and their parent IDs. `tag_assignments` uses `(user_id, item_id, tag_id)` with owner-scoped foreign keys. |
 | Perspective | `perspectives` stores the definition body and its owner, ID, and revision. The domain validates the referenced Items and Tags. |
 | Receipt and event | `operation_receipts` stores the canonical request and deltas. `item_versions` records the most recent revision by entity key. `item_outbox` stores enqueuing state. `item_subscriptions`, `item_deliveries`, and `item_dead_letters` track delivery and redrive. |

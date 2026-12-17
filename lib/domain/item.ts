@@ -1,6 +1,6 @@
 import type {
   ItemStatus, Item, ItemActor, ItemDelta, ItemPerspective, ItemSnapshot,
-  ItemThreadPost, ItemType, Perspective, Tag,
+  ItemComment, ItemType, Perspective, Tag,
 } from '../data/types';
 import {
   actionOrder, booleanFlag, canonical, catalogName, dateDefer, description,
@@ -148,20 +148,17 @@ function putItem(snapshot: ItemSnapshot, input: Record<string, unknown>, context
   return changes;
 }
 
-function postThread(snapshot: ItemSnapshot, input: Record<string, unknown>, context: ItemTransitionContext): readonly ItemDelta[] {
-  exact(input, ['kind', 'id', 'item_id', 'reply_to', 'text']);
+function postComment(snapshot: ItemSnapshot, input: Record<string, unknown>, context: ItemTransitionContext): readonly ItemDelta[] {
+  exact(input, ['kind', 'id', 'item_id', 'text']);
   const key = id(input.id);
   const item = id(input.item_id);
   if (!snapshot.items.some(row => row.id === item)) fail('not_found', 'Item does not exist.', 404);
-  if (snapshot.posts.some(post => post.item_id === item && post.id === key)) fail('duplicate_id', 'Post ID already exists.', 409);
-  const reply = supplied(input, 'reply_to', nullableId, null);
-  if (reply !== null && !snapshot.posts.some(post => post.id === reply && post.item_id === item))
-    fail('not_found', 'Reply target does not exist in this Thread.', 404);
+  if (snapshot.comments.some(comment => comment.item_id === item && comment.id === key)) fail('duplicate_id', 'Comment ID already exists.', 409);
   const text = description(input.text);
-  if (!text.trim()) fail('invalid_input', 'Post text is required.');
+  if (!text.trim()) fail('invalid_input', 'Comment text is required.');
   return [{
-    table: 'posts', before: null,
-    after: { id: key, item_id: item, reply_to: reply, text, author: context.actor, created_at: context.now, revision: context.revision },
+    table: 'comments', before: null,
+    after: { id: key, item_id: item, text, author: context.actor, created_at: context.now, revision: context.revision },
   }];
 }
 
@@ -239,10 +236,8 @@ export function validateItemSnapshot(snapshot: ItemSnapshot) {
   for (const row of snapshot.assignments) {
     if (!items.has(row.item_id) || !tags.has(row.tag_id)) fail('invalid_graph', 'A tag assignment still refers to the removed record.');
   }
-  const posts = new Set(snapshot.posts.map(row => row.item_id + ':' + row.id));
-  for (const row of snapshot.posts) {
-    if (!items.has(row.item_id) || (row.reply_to !== null && !posts.has(row.item_id + ':' + row.reply_to)))
-      fail('invalid_graph', 'A Thread still refers to the removed record.');
+  for (const row of snapshot.comments) {
+    if (!items.has(row.item_id)) fail('invalid_graph', 'A Comment still refers to the removed record.');
   }
   const refs = { memberships: snapshot.items, tags: snapshot.tags };
   for (const view of snapshot.perspectives) validatePerspectiveQueryReferences(refs, perspectiveQuery(view.definition));
@@ -257,7 +252,7 @@ function mutate<T>(rows: readonly T[], change: { before: T | null; after: T | nu
 
 const keyOf = {
   items: (row: Item) => row.id,
-  posts: (row: ItemThreadPost) => row.item_id + ':' + row.id,
+  comments: (row: ItemComment) => row.item_id + ':' + row.id,
   tags: (row: Tag) => row.id,
   assignments: (row: ItemSnapshot['assignments'][number]) => row.item_id + ':' + row.tag_id,
   perspectives: (row: ItemPerspective) => row.definition.id,
@@ -266,7 +261,7 @@ const keyOf = {
 export function itemDeltaKey(delta: ItemDelta): string {
   switch (delta.table) {
     case 'items': return keyOf.items((delta.after ?? delta.before)!);
-    case 'posts': return keyOf.posts((delta.after ?? delta.before)!);
+    case 'comments': return keyOf.comments((delta.after ?? delta.before)!);
     case 'tags': return keyOf.tags((delta.after ?? delta.before)!);
     case 'assignments': return keyOf.assignments((delta.after ?? delta.before)!);
     case 'perspectives': return keyOf.perspectives((delta.after ?? delta.before)!);
@@ -280,7 +275,7 @@ function applyChanges(snapshot: ItemSnapshot, changes: readonly ItemDelta[]): It
   const existingItems = new Set(snapshot.items.map(row => row.id));
   for (const [key, row] of itemChanges) if (row && !existingItems.has(key)) updatedItems.push(row);
   const other = changes.reduce((state, change) => {
-    if (change.table === 'posts') return { ...state, posts: mutate(state.posts, change, keyOf.posts) };
+    if (change.table === 'comments') return { ...state, comments: mutate(state.comments, change, keyOf.comments) };
     if (change.table === 'tags') return { ...state, tags: mutate(state.tags, change, keyOf.tags) };
     if (change.table === 'assignments') return { ...state, assignments: mutate(state.assignments, change, keyOf.assignments) };
     if (change.table === 'perspectives') return { ...state, perspectives: mutate(state.perspectives, change, keyOf.perspectives) };
@@ -298,7 +293,7 @@ export function planItemChange(snapshot: ItemSnapshot, value: unknown, context: 
   const input = object(value);
   switch (input.kind) {
     case 'put_item': return validateChanges(snapshot, putItem(snapshot, input, context));
-    case 'post_thread': return postThread(snapshot, input, context);
+    case 'post_comment': return postComment(snapshot, input, context);
     case 'put_tag': return validateChanges(snapshot, putTag(snapshot, input, context));
     case 'set_item_tag': return setTag(snapshot, input, context);
     case 'put_perspective': return validateChanges(snapshot, putPerspective(snapshot, input, context));
@@ -350,7 +345,7 @@ function currentRecord<T>(rows: readonly T[], change: { before: T | null; after:
 function holdsChangedState(snapshot: ItemSnapshot, change: ItemDelta) {
   switch (change.table) {
     case 'items': return canonical(currentRecord(snapshot.items, change, keyOf.items)) === canonical(change.after);
-    case 'posts': return canonical(currentRecord(snapshot.posts, change, keyOf.posts)) === canonical(change.after);
+    case 'comments': return canonical(currentRecord(snapshot.comments, change, keyOf.comments)) === canonical(change.after);
     case 'tags': return canonical(currentRecord(snapshot.tags, change, keyOf.tags)) === canonical(change.after);
     case 'assignments': return canonical(currentRecord(snapshot.assignments, change, keyOf.assignments)) === canonical(change.after);
     case 'perspectives': return canonical(currentRecord(snapshot.perspectives, change, keyOf.perspectives)) === canonical(change.after);
@@ -378,7 +373,7 @@ export function planItemUndo(snapshot: ItemSnapshot, original: readonly ItemDelt
       case 'items': return { table: 'items', ...undoRecord(snapshot.items, change, keyOf.items, row => ({
         ...row, ...stamp, provenance: { ...row.provenance, updated_by: context.actor },
       })) };
-      case 'posts': return { table: 'posts', ...undoRecord(snapshot.posts, change, keyOf.posts, row => ({ ...row, revision: context.revision })) };
+      case 'comments': return { table: 'comments', ...undoRecord(snapshot.comments, change, keyOf.comments, row => ({ ...row, revision: context.revision })) };
       case 'tags': return { table: 'tags', ...undoRecord(snapshot.tags, change, keyOf.tags, row => ({ ...row, ...stamp })) };
       case 'assignments': return { table: 'assignments', ...undoRecord(snapshot.assignments, change, keyOf.assignments, row => ({ ...row, revision: context.revision })) };
       case 'perspectives': return { table: 'perspectives', ...undoRecord(snapshot.perspectives, change, keyOf.perspectives, row => ({

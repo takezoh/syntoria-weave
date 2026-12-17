@@ -76,7 +76,7 @@ export function createNavigationModel(){
   const now=snapshot.retrieved_at??'';
   try{
    const rows=new Map<string,NavigationAction>(snapshot.actions.map(action=>[action.id,action]));
-   const matching=evaluateItemPerspective({items:[...snapshot.actions,...(snapshot.projects??[])] as never,posts:[],tags:(snapshot.tags??[]) as never,assignments:snapshot.assignments as never,perspectives:snapshot.perspectives as never},envelope,now);
+   const matching=evaluateItemPerspective({items:[...snapshot.actions,...(snapshot.projects??[])] as never,comments:[],tags:(snapshot.tags??[]) as never,assignments:snapshot.assignments as never,perspectives:snapshot.perspectives as never},envelope,now);
    return matching.flatMap(row=>rows.has(row.id)?[rows.get(row.id)!]:[]);
   }catch{return null;}
  }

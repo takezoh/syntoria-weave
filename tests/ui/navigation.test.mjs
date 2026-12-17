@@ -47,7 +47,7 @@ function oracle(state) {
   const changes = fixtureChanges(state);
   return {
     items: changes.filter(change => change.table === 'items').map(change => change.after),
-    posts: [],
+    comments: [],
     tags: changes.filter(change => change.table === 'tags').map(change => change.after),
     assignments: changes.filter(change => change.table === 'assignments').map(change => change.after),
     perspectives: [],

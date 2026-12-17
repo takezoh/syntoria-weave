@@ -22,7 +22,7 @@ export function projectFeedback(state:DeepReadonly<UiState>,screen:ScreenProject
  const localError=target&&key?(target.kind==='action'?state.saveErrors[key]||state.conflicts[key]?.length||state.fieldIssues[key]||actionInvalid(key):state.catalogErrors[key]||state.catalogConflicts[key]?.length||catalogInvalid(key)):false;
  const unknown=Boolean(state.unknown),failure=unknown?'':state.operationError?.message||state.moveIssue?.reason||state.classificationIssue?.reason||'';
  const request=state.unknown,args=request?.args,payload=args?.payload as Readonly<Record<string,unknown>>|undefined,kind=String(args?.kind||'');
- const unknownTarget:FeedbackTarget|null=request?.targetId?{kind:'action',id:request.targetId}:payload?.id?{kind:kind.startsWith('project_')?'project':kind.startsWith('tag_')?'tag':'action',id:String(payload.id)}:null;
+ const unknownTarget:FeedbackTarget|null=request?.targetId?{kind:'action',id:request.targetId}:kind==='post_comment'&&payload?.item_id?{kind:state.data?.projects.some(row=>row.id===payload.item_id)?'project':'action',id:String(payload.item_id)}:payload?.id?{kind:kind.startsWith('project_')?'project':kind.startsWith('tag_')?'tag':'action',id:String(payload.id)}:null;
  const count=recovery.length+Number(unknown||state.recoveryRequired)+Number(Boolean(failure));
  const notice=state.operationNotice;
  return {
