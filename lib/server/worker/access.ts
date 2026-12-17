@@ -49,8 +49,7 @@ export function createWorkerAccess(issuer: string, web: string, mcp: string, loc
       });
       const audiences = typeof payload.aud === 'string' ? [payload.aud] : payload.aud;
       const identity = accessSubject(payload);
-      if (!identity || !Number.isSafeInteger(payload.exp) || audiences?.length !== 1
-          || (channel === 'mcp' && !bearer && !identity.service))
+      if (!identity || !Number.isSafeInteger(payload.exp) || audiences?.length !== 1)
         return fail('unauthenticated', 'Invalid Access claims.', 401);
       return { issuer, subject: identity.subject, kind: identity.service ? 'bot' : 'user',
         email: typeof payload.email === 'string' ? payload.email : undefined, expires: payload.exp!, assertion };

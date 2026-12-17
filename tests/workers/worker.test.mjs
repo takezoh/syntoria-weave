@@ -374,6 +374,34 @@ test('DLQ ingestion, operator redrive, and redelivered messages preserve one log
   assert.equal(seen.length, 2);
 });
 
+test('Managed OAuth works when Access forwards the signed assertion without the opaque token', async t => {
+  const { request, browser, mcp, env } = await fixture(t);
+  const mcpOrigin = 'https://mcp.example.test';
+  Object.assign(env, { MCP_ORIGIN: mcpOrigin, MCP_AUTHORIZATION_SERVER: issuer });
+  const call = headers => request('/mcp', {
+    host: mcpOrigin, headers,
+    body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_items', arguments: {} } },
+  });
+  const challenge = await call({});
+  assert.equal(challenge.status, 401);
+  assert.equal(challenge.headers.get('www-authenticate'),
+    `Bearer resource_metadata="${mcpOrigin}/.well-known/oauth-protected-resource/mcp"`);
+  const metadata = await request('/.well-known/oauth-protected-resource/mcp', { host: mcpOrigin });
+  assert.deepEqual(await metadata.json(), {
+    resource: mcpOrigin + '/mcp', authorization_servers: [issuer], bearer_methods_supported: ['header'],
+  });
+  const authorization = 'Bearer oauth:synthetic-owner';
+  assert.equal((await call({ authorization })).status, 401);
+  assert.equal((await call({ cookie: 'CF_Authorization=' + mcp })).status, 401);
+  assert.equal((await call({ 'cf-access-jwt-assertion': browser })).status, 401);
+  assert.equal((await call({ 'cf-access-jwt-assertion': mcp, origin: 'https://other.example.test' })).status, 403);
+  const throughAccess = headers => call(headers.authorization === authorization
+    ? { 'cf-access-jwt-assertion': mcp } : {});
+  const authenticated = await throughAccess({ authorization });
+  assert.equal(authenticated.status, 200);
+  assert.equal((await authenticated.json()).result.structuredContent.can_write, true);
+});
+
 test('Access service assertions require their own Bot credential and keep JWT and channel verification', async t => {
   const { sqlite, request, worker, env } = await fixture(t);
   const { privateKey, publicKey } = await generateKeyPair('RS256');
@@ -419,7 +447,8 @@ test('Access service assertions require their own Bot credential and keep JWT an
   assert.equal((await mcp(otherHuman, 'Bearer managed-oauth-opaque')).status, 403);
   assert.equal((await mcp(unlistedSubject, 'Bearer managed-oauth-opaque')).status, 403);
   assert.equal((await mcp(await signed({}, 'alice-mcp', 'mcp'), 'Bearer managed-oauth-opaque')).status, 403);
-  assert.equal((await mcp(human)).status, 401);
+  assert.equal((await mcp(otherHuman)).status, 403);
+  assert.equal((await mcp(unlistedSubject)).status, 403);
   assert.equal((await mcp(human, 'Bearer managed-oauth-opaque')).status, 200);
   assert.equal((await mcp(webJwt, 'Bearer ' + human)).status, 200);
 });
