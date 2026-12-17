@@ -1,5 +1,6 @@
 import type {
-  Action, ActionTag, Item, ItemPerspective, ItemReceipt, ItemTagAssignment, Perspective, Project, Snapshot, Tag,
+  Action, ActionTag, EntityDelta, Item, ItemPerspective, ItemReceipt, ItemTagAssignment, Perspective, Project, RecentChangeItem,
+  Snapshot, Tag, UndoAvailability,
 } from '../../data/types';
 import {actionMoveEdits, nodePath, project, projectMoveEdits, tagMoveEdits} from '../../domain/core';
 import {listScopes} from '../../domain/operations';
@@ -233,3 +234,97 @@ export function changeArguments(changes: readonly ItemWireChange[]): Record<stri
   return changes.length === 1 ? {change: changes[0]} : {changes: [...changes]};
 }
 
+
+/** One Item-store change page as `get_changes` returns it, oldest first. */
+export type ItemChangesPage = Readonly<{changes: readonly ItemReceipt[]; has_more: boolean; next_cursor: string}>;
+
+function recordOf(item: Item): Snapshot {
+  return toWireSnapshot({revision: 0, items: [item], tags: [], assignments: [], perspectives: []});
+}
+
+function deltaKey(delta: ItemReceipt['changes'][number]): string {
+  const row = delta.after ?? delta.before;
+  if (!row) return '';
+  switch (delta.table) {
+    case 'items': return `item:${(row as Item).id}`;
+    case 'tags': return `tag:${(row as Tag).id}`;
+    case 'assignments': return `assignment:${(row as ItemTagAssignment).item_id}:${(row as ItemTagAssignment).tag_id}`;
+    case 'perspectives': return `perspective:${(row as ItemPerspective).definition.id}`;
+    default: return '';
+  }
+}
+
+/** Maps one Item delta to the feed's change record; thread posts have no feed line and are skipped. */
+function feedChanges(receipt: ItemReceipt): RecentChangeItem['changes'] {
+  const actionDeltas: Array<EntityDelta<Action>> = [];
+  const projectDeltas: Array<EntityDelta<Project>> = [];
+  const tagDeltas: Array<EntityDelta<Tag>> = [];
+  const perspectiveDeltas: Array<EntityDelta<Perspective>> = [];
+  const actionTagDeltas: Array<EntityDelta<ActionTag>> = [];
+  for (const delta of receipt.changes) {
+    if (delta.table === 'items') {
+      const before = delta.before ? recordOf(delta.before) : null;
+      const after = delta.after ? recordOf(delta.after) : null;
+      if (delta.before?.type === 'action' || delta.after?.type === 'action') {
+        actionDeltas.push({before: before?.actions[0] ?? null, after: after?.actions[0] ?? null});
+      } else {
+        projectDeltas.push({before: before?.projects[0] ?? null, after: after?.projects[0] ?? null});
+      }
+    } else if (delta.table === 'tags') {
+      tagDeltas.push({before: delta.before ? {...delta.before} : null, after: delta.after ? {...delta.after} : null});
+    } else if (delta.table === 'perspectives') {
+      perspectiveDeltas.push({
+        before: delta.before ? (delta.before.definition as Perspective) : null,
+        after: delta.after ? (delta.after.definition as Perspective) : null,
+      });
+    } else if (delta.table === 'assignments') {
+      const pick = (row: ItemTagAssignment | null): ActionTag | null => row ? {action_id: row.item_id, tag_id: row.tag_id, revision: row.revision} : null;
+      actionTagDeltas.push({before: pick(delta.before), after: pick(delta.after)});
+    }
+  }
+  return {actions: actionDeltas, projects: projectDeltas, tags: tagDeltas, perspectives: perspectiveDeltas, action_tags: actionTagDeltas};
+}
+
+/**
+ * The newest-first change feed built from retained Item receipts. Undo availability is read from the
+ * receipts themselves: a later receipt that undid it, or a later receipt touching the same record, decides.
+ */
+export function recentChangePage(
+  receipts: readonly ItemReceipt[], head: number, before: number | null, limit: number,
+): {head_revision: number; oldest_revision: number | null; next_before_revision: number | null; changes: RecentChangeItem[]} {
+  const newestFirst = [...receipts].sort((a, b) => b.revision - a.revision);
+  const undoneBy = new Map<string, string>();
+  for (const receipt of receipts) if (receipt.undo_of) undoneBy.set(receipt.undo_of, receipt.operation_id);
+  const laterKeys = new Set<string>();
+  const statusOf = new Map<string, UndoAvailability>();
+  for (const receipt of newestFirst) {
+    const keys = receipt.changes.map(deltaKey).filter(Boolean);
+    const status: UndoAvailability = undoneBy.has(receipt.operation_id) ? 'undone'
+      : receipt.undo_of ? 'not_undoable'
+      : keys.some(key => laterKeys.has(key)) ? 'conflict' : 'available';
+    statusOf.set(receipt.operation_id, status);
+    keys.forEach(key => laterKeys.add(key));
+  }
+  const eligible = newestFirst.filter(receipt => before === null || receipt.revision < before);
+  const shown = eligible.slice(0, limit);
+  return {
+    head_revision: head,
+    oldest_revision: receipts.length ? Math.min(...receipts.map(receipt => receipt.revision)) : null,
+    next_before_revision: eligible.length > limit ? shown[shown.length - 1].revision : null,
+    changes: shown.map(receipt => ({
+      operation_id: receipt.operation_id,
+      revision_before: receipt.revision - 1,
+      revision_after: receipt.revision,
+      committed_at: receipt.committed_at,
+      undo_of: receipt.undo_of,
+      undone_by: undoneBy.get(receipt.operation_id) ?? null,
+      client_id: null,
+      actor_kind: receipt.actor.kind === 'user' ? 'user' : 'client',
+      summary: null,
+      client_name: null,
+      collaboration_id: null,
+      changes: feedChanges(receipt),
+      undo: {status: statusOf.get(receipt.operation_id) ?? 'not_undoable'},
+    })),
+  };
+}

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import {JSDOM} from 'jsdom';
 import {webcrypto} from 'node:crypto';
-import {TextEncoder} from 'node:util';
+import {TextDecoder, TextEncoder} from 'node:util';
 import assert from 'node:assert/strict';
 import {dateDefer} from '../../lib/domain/core.ts';
 import {widgetHtml} from '../../lib/widget.ts';
@@ -36,6 +36,7 @@ const dom=new JSDOM(html,{url:'https://fictional.invalid',runScripts:'dangerousl
  // jsdom has no SubtleCrypto; the widget derives created IDs with it, as a browser does.
  if(!w.crypto?.subtle)Object.defineProperty(w,'crypto',{configurable:true,value:webcrypto});
  if(!w.TextEncoder)w.TextEncoder=TextEncoder;
+ if(!w.TextDecoder)w.TextDecoder=TextDecoder;
  w.requestAnimationFrame=callback=>{const id=++frameId;frames.set(id,callback);return id;};w.cancelAnimationFrame=id=>frames.delete(id);
  if(options.matchMedia)w.matchMedia=options.matchMedia;
  const timeout=w.setTimeout.bind(w),clear=w.clearTimeout.bind(w);let timer=100;
@@ -419,12 +420,15 @@ test('the widget lands on Inbox and names the document after the view and what w
  selectFirst(f);await settle();assert.equal(d.title,'Flagged','opening an Action keeps its text out of the title');
 });
 
-test('Changes reports that the Item store has no newest-first history read and writes nothing',async t=>{
+test('Changes restores the retained Item receipts newest first and reads them without writing',async t=>{
  const f=createFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
  d.querySelector('[data-view="changes"]').click();await settle();
- assert.equal(d.querySelectorAll('#changesView .change-card').length,0);
- assert.match(d.body.textContent,/change history is not available/);
+ const cards=[...d.querySelectorAll('#changesView .change-card')];
+ assert(cards.length>=1,'the seeded receipt is shown');
+ assert.doesNotMatch(d.body.textContent,/change history is not available/);
  assert.equal(f.requests.filter(r=>r.name==='undo_item_change').length,0);
+ assert.equal(f.requests.filter(r=>r.name==='apply_item_change').length,0);
+ assert(f.requests.some(r=>r.name==='get_changes'),'history is read through get_changes');
 });
 test('Action details name status choices by accessible label only, set Hide until with a quick date and show who added and changed it',async t=>{
  const f=createFixture(widgetHtml,{prepareState:(state,action)=>{action.created_by={kind:'client',client_id:'client-1',client_name:'ChatGPT'};action.updated_by={kind:'user',client_id:'web',client_name:null};}});t.after(()=>f.dom.window.close());await settle();

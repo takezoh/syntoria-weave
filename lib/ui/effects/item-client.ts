@@ -1,14 +1,16 @@
 import type {HostPort} from '../ports';
 import type {UiResult, UiSnapshot} from '../model/types';
 import {
-  PREVIEW_ITEM_ID, changeArguments, operationStatusResult, planItemWrite, previewResult, receiptResult, resolvedOnlyResult,
-  toUiSnapshot, toWireSnapshot, type ItemOperationLookup, type ItemWireRead, type ItemWireChange,
+  PREVIEW_ITEM_ID, changeArguments, operationStatusResult, planItemWrite, previewResult, receiptResult, recentChangePage, resolvedOnlyResult,
+  toUiSnapshot, toWireSnapshot, type ItemChangesPage, type ItemOperationLookup, type ItemWireRead, type ItemWireChange,
 } from '../model/item-wire';
 import {createToolClient} from './tool-client';
 import type {Item, ItemReceipt} from '../../data/types';
+import {decodeChangeCursor, encodeChangeCursor} from '../../data/model/cursor-token';
 
 const PAGE_LIMIT = 50;
 const READ_ATTEMPTS = 3;
+const HISTORY_PAGE = 20;
 
 type Call = (name: string, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -34,6 +36,9 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
   /** Exact change arguments of each write this client has sent, keyed by operation ID. */
   const plannedWrites = new Map<string, Record<string, unknown>>();
 
+  /** The head and change cursor of the latest Item read, so a history read need not request the head again. */
+  let lastHead: {revision: number; change_cursor: string} | null = null;
+
   async function readItems(): Promise<{revision: number; items: Item[]; cursor: string | null}> {
     const items: Item[] = [];
     let revision = -1;
@@ -47,6 +52,7 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
       items.push(...page.items);
       afterId = page.next_id;
     } while (afterId !== null);
+    lastHead = cursor === null ? null : {revision, change_cursor: cursor};
     return {revision, items, cursor};
   }
 
@@ -61,6 +67,42 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
       }
       if (attempt >= READ_ATTEMPTS) throw failure('unavailable', 'The current state changed while reading. Try again shortly.');
     }
+  }
+
+  /** Cached per head revision: the retained receipts oldest first, read through the forward-only change cursor. */
+  let history: {head: number; receipts: ItemReceipt[]} | null = null;
+
+  async function readHistory(): Promise<{head: number; receipts: ItemReceipt[]}> {
+    const head = lastHead ?? await item('list_items', {limit: 1}) as {revision: number; change_cursor: string};
+    if (history?.head === head.revision) return history;
+    const scope = decodeChangeCursor(head.change_cursor).scope;
+    const through = head.revision;
+    // A start position is valid when it is not older than the retained window; validity only grows with position.
+    const readsFrom = async (position: number): Promise<boolean> => {
+      try {
+        await item('get_changes', {cursor: encodeChangeCursor(scope, position, through), limit: 1});
+        return true;
+      } catch (error) {
+        if ((error as {code?: string}).code === 'cursor_reset_required') return false;
+        throw error;
+      }
+    };
+    let low = 0;
+    let high = through;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (await readsFrom(middle)) high = middle; else low = middle + 1;
+    }
+    const receipts: ItemReceipt[] = [];
+    let cursor = encodeChangeCursor(scope, low, through);
+    for (;;) {
+      const page = await item('get_changes', {cursor, limit: HISTORY_PAGE}) as ItemChangesPage;
+      receipts.push(...page.changes);
+      if (!page.has_more) break;
+      cursor = page.next_cursor;
+    }
+    history = {head: through, receipts};
+    return history;
   }
 
   async function snapshot(now: () => string, result: UiResult | null = null): Promise<UiSnapshot> {
@@ -87,9 +129,12 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
         const lookup = await item('get_item_operation', {operation_id: input.operationId}) as ItemOperationLookup;
         return operationStatusResult(lookup);
       }
-      case 'list_recent_changes':
-        // The Item store has no newest-first history read, so the change history stays unavailable.
-        throw failure('unavailable', 'The change history is not available for this store yet.');
+      case 'list_recent_changes': {
+        const before = input.before_revision === undefined ? null : input.before_revision as number;
+        const limit = input.limit as number;
+        const read = await readHistory();
+        return recentChangePage(read.receipts, read.head, before, limit);
+      }
       case 'get_collaboration':
         throw failure('unavailable', 'Collaboration records are not part of the Item store.');
       default: throw failure('invalid_input', 'This operation is not supported.');
