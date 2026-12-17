@@ -37,6 +37,7 @@ export interface ThreadView {
   readonly reply: ThreadReplyTarget | null;
   readonly validation: string | null;
   readonly canPost: boolean;
+  readonly disabled: boolean;
   readonly empty: boolean;
 }
 
@@ -182,10 +183,11 @@ export function projectThreadView(
   thread: UiThreadState | null,
   formatTime: (value: string) => string,
   blocked: boolean,
+  unavailable = false,
 ): ThreadView {
   if (!thread) return {
     itemId: null, status: 'hidden', rows: [], nextId: null, loadingMore: false,
-    error: null, draft: '', reply: null, validation: null, canPost: false, empty: false,
+    error: null, draft: '', reply: null, validation: null, canPost: false, disabled: true, empty: false,
   };
   const validation = validateThreadPostText(thread.draft);
   const rows = projectThreadPosts({posts: thread.posts, replyTo: thread.reply?.id ?? null, formatTime});
@@ -199,7 +201,8 @@ export function projectThreadView(
     draft: thread.draft,
     reply: thread.reply,
     validation: thread.draft.length > 0 ? validation : null,
-    canPost: !blocked && thread.status !== 'loading' && validation === null,
+    canPost: !blocked && !unavailable && thread.status !== 'loading' && validation === null,
+    disabled: unavailable,
     empty: thread.status === 'ready' && rows.length === 0,
   };
 }

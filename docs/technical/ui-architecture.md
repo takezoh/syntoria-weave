@@ -45,6 +45,7 @@ lib/ui/
 │   ├── changes-panel.ts              Changes view rendering from typed feed data
 │   ├── inspector-panel.ts            inspector rendering from typed view data
 │   ├── rich-text.ts                  Title/Notes rich text rendering from typed nodes
+│   ├── thread-panel.ts               Item Thread posts, replies and composer rendering
 │   └── outline-list.ts               outline rendering from typed row data
 ├── effects/
 │   ├── diagnostics.ts                optional diagnostics port
@@ -77,6 +78,7 @@ lib/ui/
     ├── picker.ts                     pure picker filtering and ranking
     ├── presentation.ts               pure text and presentation helpers
     ├── rich-text.ts                  pure Markdown-subset parsing and link safety
+    ├── thread.ts                     pure Thread ordering, reply relations, validation and projection
     ├── selection-context.ts          confirmed selection projection and Action eligibility
     ├── feedback.ts                   independent read, notice, recovery and pane projections
     ├── transient-create.ts           pure temporary creation state
@@ -119,6 +121,10 @@ UI model/application modules may use type-only imports from `lib/data/types.ts`.
 Each card shows the delegation target in its selector, who started the work and when it last reported, and lets the person change the target among any AI and the clients the snapshot names; the change is sent as one `assign` write through the controller lane. `model/collaboration.ts` parses the human-facing proposal fields, report summary, remaining work and the person's latest instruction into the shared Markdown subset and assigns each decision a slot: Approve or adoption as a labelled primary button beside the delegation selector, revise and respond as the send icon of the one-line reply composer, cancelling approval as a stop icon in the card header, and outcome reconciliation beside its outcome selector. Empty fields have no row. Edit proposal, Copy request for AI and History are icon-only header controls. Proposal cards show up to three retained alternatives for the selected Action, including cancelled approvals. Approving a card selects it; other approval controls are unavailable until cancellation and unresolved-run reconciliation. There is no rejection button. Direct editing retains all six proposal fields in controller state with the original version. Save explicitly clears approval; conflicting refreshes preserve unsaved fields. Components retain keyed editor nodes and never create drafts during rendering. Remote MCP notifications concern connected AI clients; the SPA continues to use its existing shared controller paths.
 
 ## Views by intent and change review
+
+### Item Thread
+
+Saved Actions and Projects show a Thread section in the inspector from `model/thread.ts`: posts are ordered chronologically, replies nest by `reply_to` with orphan replies kept at the root, and pagination loads more pages through the existing Item client. The composer draft and reply choice live in controller state and survive snapshot refresh for the same Item; switching Items resets them. Posting uses the ordinary preview/apply lane with exact request retention and unknown-result recovery; a confirmed receipt merges the post, while Undo refreshes the Thread. Tags and unsaved local Items have no Thread.
 
 The widget lands on Inbox. One view rail lists Collaboration, Inbox, Flagged, Projects, Tags, Changes and Done & dropped, plus saved perspectives by name: on wide layouts an independently scrolling 220 px sidebar (208 px at widths up to 1100 px). Built-in views use full-width buttons with icons, visible wrapping names, accessible names and number badges for what waits on the person in Collaboration and new connection changes. Saved perspectives use full-width buttons with visible names that wrap naturally, including unbroken text. On narrow layouts the same navigation nodes form a labelled panel disclosed below the header by tapping the current view's title (`aria-expanded`/`aria-controls`; Escape, choosing a view or pointing outside closes it and returns focus to the toggle). The header shows the current view's name and icon as a plain heading, and a perspective shows no conditions summary. When the host advertises `hostCapabilities.experimental.signOut`, as the web shell does, Sign out ends the rail and sends `web/sign-out` to the host; other hosts show none. Changes is a review view without an Action outline; the outline's selection and movement controls are hidden there, while save status, unknown-outcome recovery, retained proposals and the inspector stay available.
 
