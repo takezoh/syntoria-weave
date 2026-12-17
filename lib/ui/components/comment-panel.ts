@@ -1,32 +1,32 @@
-import type {ThreadRow, ThreadView} from '../model/thread';
+import type {CommentRow, CommentView} from '../model/comment';
 
-export interface ThreadPanelCallbacks {
+export interface CommentPanelCallbacks {
   readonly onDraft: (value: string) => void;
   readonly onPost: () => void;
   readonly onMore: () => void;
   readonly onRetry: () => void;
 }
 
-export interface ThreadPanelProps {
-  readonly callbacks: ThreadPanelCallbacks;
+export interface CommentPanelProps {
+  readonly callbacks: CommentPanelCallbacks;
 }
 
-export interface ThreadPanel {
-  render(view: ThreadView): void;
+export interface CommentPanel {
+  render(view: CommentView): void;
 }
 
 /** Renders one stable flat comment section; the composer textarea is retained across unrelated renders. */
-export function createThreadPanel(document: Document, root: HTMLElement, props: ThreadPanelProps): ThreadPanel {
+export function createCommentPanel(document: Document, root: HTMLElement, props: CommentPanelProps): CommentPanel {
   const heading = document.createElement('h4');
   heading.textContent = 'Comments';
 
   const status = document.createElement('p');
-  status.className = 'thread-status';
+  status.className = 'comment-status';
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
 
   const errorBox = document.createElement('div');
-  errorBox.className = 'thread-error-box';
+  errorBox.className = 'comment-error-box';
   errorBox.hidden = true;
   const errorText = document.createElement('p');
   errorText.className = 'field-error';
@@ -39,19 +39,19 @@ export function createThreadPanel(document: Document, root: HTMLElement, props: 
   errorBox.appendChild(retry);
 
   const list = document.createElement('ol');
-  list.className = 'thread-posts';
+  list.className = 'comment-list';
   list.setAttribute('aria-label', 'Comments');
 
   const more = document.createElement('button');
   more.type = 'button';
-  more.className = 'thread-more outline';
+  more.className = 'comment-more outline';
   more.textContent = 'More comments';
   more.onclick = () => props.callbacks.onMore();
 
   const composer = document.createElement('div');
-  composer.className = 'thread-composer';
+  composer.className = 'comment-composer';
   const input = document.createElement('textarea');
-  input.className = 'thread-input';
+  input.className = 'comment-input';
   input.rows = 3;
   input.maxLength = 65536;
   input.placeholder = 'Write a comment…';
@@ -67,13 +67,13 @@ export function createThreadPanel(document: Document, root: HTMLElement, props: 
   });
 
   const footer = document.createElement('div');
-  footer.className = 'thread-composer-footer';
+  footer.className = 'comment-composer-footer';
   const validation = document.createElement('p');
-  validation.className = 'field-error thread-validation';
+  validation.className = 'field-error comment-validation';
   validation.setAttribute('role', 'status');
   const post = document.createElement('button');
   post.type = 'button';
-  post.className = 'primary thread-post-button';
+  post.className = 'primary comment-post-button';
   post.textContent = 'Post';
   post.onclick = () => props.callbacks.onPost();
   footer.appendChild(validation);
@@ -84,18 +84,18 @@ export function createThreadPanel(document: Document, root: HTMLElement, props: 
 
   let listSignature: string | null = null;
 
-  function rowNode(row: ThreadRow): HTMLLIElement {
+  function rowNode(row: CommentRow): HTMLLIElement {
     const item = document.createElement('li');
-    item.className = 'thread-post';
-    item.dataset.postId = row.id;
+    item.className = 'comment-item';
+    item.dataset.commentId = row.id;
 
     const meta = document.createElement('div');
-    meta.className = 'thread-post-meta';
+    meta.className = 'comment-meta';
     const author = document.createElement('span');
-    author.className = 'thread-author';
+    author.className = 'comment-author';
     author.textContent = row.authorLabel;
     const time = document.createElement('time');
-    time.className = 'thread-time';
+    time.className = 'comment-time';
     time.dateTime = row.createdAt;
     time.textContent = row.time;
     meta.appendChild(author);
@@ -103,14 +103,14 @@ export function createThreadPanel(document: Document, root: HTMLElement, props: 
     item.appendChild(meta);
 
     const body = document.createElement('p');
-    body.className = 'thread-post-text';
+    body.className = 'comment-text';
     body.textContent = row.text;
     item.appendChild(body);
     return item;
   }
 
   return {
-    render(view: ThreadView): void {
+    render(view: CommentView): void {
       const hidden = view.status === 'hidden';
       root.hidden = hidden;
       if (hidden) return;

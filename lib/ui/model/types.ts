@@ -10,7 +10,7 @@ export interface UiResult {
  operationId?:string;
  changedIds?:readonly string[];
  resolved?:{actions?:{id:string}[];project?:{id:string;created:boolean};tag?:{id:string;created:boolean}};
- posts?:readonly ItemComment[];
+ comments?:readonly ItemComment[];
 }
 /** An Action is an Item of type `action`, with the derived display fields the projection adds. */
 export type UiActionRow=Item&{is_deferred:boolean;view:'normal'|'deferred'|'completed'|'cancelled';defer_reasons:{id:string;title:string;until:string;ancestor:boolean}[];project_path:string|null;tags:{id:string;name:string;path:string|null}[]};
@@ -25,8 +25,8 @@ export type ReadStatus = 'idle'|'refreshing'|'ready'|'error';
 export interface FeedbackTarget {kind:'action'|'project'|'tag';id:string}
 export interface OperationNotice {id:number;text:string;undoOf:string|null;target:FeedbackTarget|null}
 export interface AdvisoryNotice {id:number;kind:'info'|'error'|'verification';text:string;target:FeedbackTarget|null}
-/** One Item's loaded Thread: reads are paged and the comment draft is local until posted. */
-export interface UiThreadState {itemId:string;status:'loading'|'ready'|'error';posts:readonly ItemComment[];nextId:string|null;loadingMore:boolean;error:string|null;draft:string}
+/** One Item's loaded Comments: reads are paged and the comment draft is local until posted. */
+export interface UiCommentsState {itemId:string;status:'loading'|'ready'|'error';comments:readonly ItemComment[];nextId:string|null;loadingMore:boolean;error:string|null;draft:string}
 export interface UiState {
  readStatus:ReadStatus;
  operationNotice:OperationNotice|null;
@@ -62,7 +62,7 @@ export interface UiState {
  lastOperation:string|null;
  selectedId:string|null;
  reviewed:{p:UiPreview;draftId:string|null;captured:Partial<DraftValues>}|null;
- thread:UiThreadState|null;
+ itemComments:UiCommentsState|null;
 }
 export type DeepReadonly<T>=T extends (...args:never[])=>unknown?T:T extends object?{readonly [K in keyof T]:DeepReadonly<T[K]>}:T;
 export type UiFieldIssue='due_at'|'deferUntil';

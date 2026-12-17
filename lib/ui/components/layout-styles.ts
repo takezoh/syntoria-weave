@@ -72,22 +72,22 @@ main[data-mobile-screen="action"]>header,main[data-mobile-screen="catalog"]>head
 .catalog-toolbar .editor-title{justify-content:flex-end}
 #closeEditor{display:none}
 }
-.thread-section{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
-.thread-section[hidden],.thread-status[hidden],.thread-error-box[hidden],.thread-posts[hidden],.thread-composer[hidden]{display:none}
-.thread-section h4{margin:0 0 10px;font-size:13px;font-weight:600;color:var(--fg)}
-.thread-status{margin:0 0 8px;font-size:12px;color:var(--muted)}
-.thread-posts{list-style:none;display:flex;flex-direction:column;gap:10px;margin:0;padding:0}
-.thread-post{min-width:0;padding:2px 0 2px 10px;border-left:2px solid var(--line)}
-.thread-post-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;margin-bottom:2px;font-size:12px;color:var(--muted)}
-.thread-author{font-weight:600;color:var(--fg)}
-.thread-post-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5}
-.thread-more{margin-top:8px;min-height:32px;font-size:12px}
-.thread-composer{display:flex;flex-direction:column;gap:8px;margin-top:12px}
-.thread-input{width:100%;min-height:84px;resize:vertical;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--fg);font:inherit}
-.thread-composer-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px}
-.thread-composer-footer .thread-validation{flex:1;min-width:0;margin:0}
-.thread-post-button{min-height:36px;padding:0 16px;font-size:13px}
-.thread-error-box{display:flex;align-items:center;gap:8px;margin-bottom:8px;padding:6px 0}
-.thread-error-box .field-error{flex:1;min-width:0;margin:0}
-.thread-error-box button{min-height:32px;font-size:12px}
+.comment-section{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.comment-section[hidden],.comment-status[hidden],.comment-error-box[hidden],.comment-list[hidden],.comment-composer[hidden]{display:none}
+.comment-section h4{margin:0 0 10px;font-size:13px;font-weight:600;color:var(--fg)}
+.comment-status{margin:0 0 8px;font-size:12px;color:var(--muted)}
+.comment-list{list-style:none;display:flex;flex-direction:column;gap:10px;margin:0;padding:0}
+.comment-item{min-width:0;padding:2px 0 2px 10px;border-left:2px solid var(--line)}
+.comment-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;margin-bottom:2px;font-size:12px;color:var(--muted)}
+.comment-author{font-weight:600;color:var(--fg)}
+.comment-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5}
+.comment-more{margin-top:8px;min-height:32px;font-size:12px}
+.comment-composer{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.comment-input{width:100%;min-height:84px;resize:vertical;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--fg);font:inherit}
+.comment-composer-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.comment-composer-footer .comment-validation{flex:1;min-width:0;margin:0}
+.comment-post-button{min-height:36px;padding:0 16px;font-size:13px}
+.comment-error-box{display:flex;align-items:center;gap:8px;margin-bottom:8px;padding:6px 0}
+.comment-error-box .field-error{flex:1;min-width:0;margin:0}
+.comment-error-box button{min-height:32px;font-size:12px}
 `;

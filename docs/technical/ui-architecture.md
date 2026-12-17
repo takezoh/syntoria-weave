@@ -45,7 +45,7 @@ lib/ui/
 │   ├── changes-panel.ts              Changes view rendering from typed feed data
 │   ├── inspector-panel.ts            inspector rendering from typed view data
 │   ├── rich-text.ts                  Title/Notes rich text rendering from typed nodes
-│   ├── thread-panel.ts               Item Thread posts, replies and composer rendering
+│   ├── comment-panel.ts              Item Comments list and composer rendering
 │   └── outline-list.ts               outline rendering from typed row data
 ├── effects/
 │   ├── diagnostics.ts                optional diagnostics port
@@ -78,7 +78,7 @@ lib/ui/
     ├── picker.ts                     pure picker filtering and ranking
     ├── presentation.ts               pure text and presentation helpers
     ├── rich-text.ts                  pure Markdown-subset parsing and link safety
-    ├── thread.ts                     pure Thread ordering, reply relations, validation and projection
+    ├── comment.ts                    pure Comment ordering, validation and view projection
     ├── selection-context.ts          confirmed selection projection and Action eligibility
     ├── feedback.ts                   independent read, notice, recovery and pane projections
     ├── transient-create.ts           pure temporary creation state
@@ -122,9 +122,9 @@ Each card shows the delegation target in its selector, who started the work and 
 
 ## Views by intent and change review
 
-### Item Thread
+### Item Comments
 
-Saved Actions and Projects show a Thread section in the inspector from `model/thread.ts`: posts are ordered chronologically, replies nest by `reply_to` with orphan replies kept at the root, and pagination loads more pages through the existing Item client. The composer draft and reply choice live in controller state and survive snapshot refresh for the same Item; switching Items resets them. Posting uses the ordinary preview/apply lane with exact request retention and unknown-result recovery; a confirmed receipt merges the post, while Undo refreshes the Thread. Tags and unsaved local Items have no Thread.
+Saved Actions and Projects show a Comments section in the inspector from `model/comment.ts`: comments appear in one flat chronological list ordered by creation time, revision, and ID, with no reply hierarchy, and pagination loads more pages through the existing Item client. The composer draft lives in controller state and survives snapshot refresh for the same Item; switching Items resets it. Posting uses the ordinary preview/apply lane with exact request retention and unknown-result recovery; a confirmed receipt merges the comment, while Undo refreshes the Comments. Tags and unsaved local Items have no Comments.
 
 The widget lands on Inbox. One view rail lists Collaboration, Inbox, Flagged, Projects, Tags, Changes and Done & dropped, plus saved perspectives by name: on wide layouts an independently scrolling 220 px sidebar (208 px at widths up to 1100 px). Built-in views use full-width buttons with icons, visible wrapping names, accessible names and number badges for what waits on the person in Collaboration and new connection changes. Saved perspectives use full-width buttons with visible names that wrap naturally, including unbroken text. On narrow layouts the same navigation nodes form a labelled panel disclosed below the header by tapping the current view's title (`aria-expanded`/`aria-controls`; Escape, choosing a view or pointing outside closes it and returns focus to the toggle). The header shows the current view's name and icon as a plain heading, and a perspective shows no conditions summary. When the host advertises `hostCapabilities.experimental.signOut`, as the web shell does, Sign out ends the rail and sends `web/sign-out` to the host; other hosts show none. Changes is a review view without an Action outline; the outline's selection and movement controls are hidden there, while save status, unknown-outcome recovery, retained proposals and the inspector stay available.
 

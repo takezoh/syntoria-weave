@@ -36,11 +36,11 @@ export type ChangeFeedPage = Readonly<{
   changes: readonly ChangeFeedItem[];
 }>;
 
-/** Converts a committed Item receipt into the widget's result: changed Items, posts and resolved creations. */
+/** Converts a committed Item receipt into the widget's result: changed Items, comments and resolved creations. */
 export function receiptResult(receipt: ItemReceipt): UiResult {
   const changedIds: string[] = [];
   const actions: {id: string}[] = [];
-  const posts: ItemComment[] = [];
+  const comments: ItemComment[] = [];
   const resolved: {project?: {id: string; created: boolean}; tag?: {id: string; created: boolean}} = {};
   for (const row of receipt.changes) {
     if (row.table === 'items') {
@@ -49,14 +49,14 @@ export function receiptResult(receipt: ItemReceipt): UiResult {
         changedIds.push(item.id);
         if (!row.before && row.after) actions.push({id: item.id});
       } else if (!row.before && row.after) resolved.project = {id: item.id, created: true};
-    } else if (row.table === 'comments' && row.after) posts.push(row.after);
+    } else if (row.table === 'comments' && row.after) comments.push(row.after);
     else if (row.table === 'tags' && !row.before && row.after) resolved.tag = {id: row.after.id, created: true};
   }
   return {
     operationId: receipt.operation_id,
     changedIds,
     resolved: {...(actions.length ? {actions} : {}), ...resolved},
-    ...(posts.length ? {posts} : {}),
+    ...(comments.length ? {comments} : {}),
   };
 }
 
