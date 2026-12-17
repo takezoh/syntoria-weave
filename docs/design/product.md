@@ -55,8 +55,8 @@ variability:
   - workflows or parameters for selecting and validating benefits
 capabilities: []
 failure_responsibilities:
-- Separate plugin defects from caller workflow defects and evaluate total burden without
-  false reassurance.
+- Separate client integration defects from caller workflow defects and evaluate total
+  burden without false reassurance.
 trust_boundaries:
 - Distinguish LLM inferences from user intent; determine save success from operation
   results.
@@ -125,7 +125,7 @@ Lead with relief from remembering, then the appeal of designing a workflow with 
 | No confirmation or approval is needed | Host confirmation steps are outside Weave |
 | Every change can be undone | Undo rejects later target corrections and uses only retained operations: 30 days, at least the latest 100 and at most the latest 5000 |
 | The AI never invents deadlines or commitments | Caller guidance, not backend enforcement; Weave stores requested changes |
-| Works with any AI assistant | Only the ChatGPT delivery has been verified |
+| Works with any AI assistant | Only recorded client-host deliveries have been verified |
 | A cursor marks human reading or updates every AI's understanding | Incremental retrieval is available, but each consumer owns its context and cursor; interpretation, reading acknowledgment and Action completion remain separate |
 | Proven reduction of management effort | Intended outcome, not measured |
 
@@ -219,6 +219,6 @@ Weave provides containment, projects, tags, order, direct flags, dates and persp
 
 [Data model](../technical/data-model.md), [API](../technical/mcp-api.md) and code define supported operations. Completed change packages and [historical research synthesis](../research/product-brief.md) describe their recorded versions, not current inventories. The [Work acceptance record](../note/note-20261002-work-benefit-acceptance.md) does not establish acceptance of subsequent changes or user-defined workflows.
 
-Develop from benefit and caller scenario to required data capability and evidence. If a scenario can already be composed from tools, document the use rather than adding a specialized integration. Evaluate plugin correctness separately from caller behavior and user outcomes. A gap may require a prompt change, more caller context, a host capability or a data operation; do not assume a new backend decision engine.
+Develop from benefit and caller scenario to required data capability and evidence. If a scenario can already be composed from tools, document the use rather than adding a specialized integration. Evaluate client integration correctness separately from caller behavior and user outcomes. A gap may require a prompt change, more caller context, a host capability or a data operation; do not assume a new backend decision engine.
 
 The concept boundary records the user's direction on 2026-10-03 in the [boundary decision record](../note/note-20261003-llm-delegated-task-management-and-plugin.md). Positioning, audience, messaging and claim boundaries record the user's adoption on the same day in the [positioning decision record](../note/note-20261003-product-positioning-audience-and-claim-b.md). The outcome-first headline, pillars and repository description record the user's adoption on 2026-10-04 in the [messaging decision record](../note/note-20261004-outcome-first-messaging.md). The [2026-10-03 rename change](../changes/change-20261003-product-rename-generic-identifiers/change.md) records an earlier product-name change; the current product name is Weave. None of these records authorizes deployment or autonomous external actions.

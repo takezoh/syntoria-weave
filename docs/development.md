@@ -8,7 +8,7 @@ Weave is an independent Cloud Run/Neon service exposing HTTP API and MCP. Follow
 
 ## Product and caller boundary
 
-Syntoria Weave is Syntoria's State Store for the user and authorized AI consumers, exposed through API/MCP operations and a shared UI. Actions, projects, tags and perspectives are its current structured model for everyday work and personal state. User prompts, the caller-side LLM and caller-side schedulers choose the management method and execution timing. GTD is one possible use. External collection, Slack/email access, observation and notifications belong to the caller; composing its tools with Weave does not require a dedicated plugin integration. Preserve flexible operations and stable data guarantees when changing the service.
+Syntoria Weave is Syntoria's State Store for the user and authorized AI consumers, exposed through API/MCP operations and a shared UI. Actions, projects, tags and perspectives are its current structured model for everyday work and personal state. User prompts, the caller-side LLM and caller-side schedulers choose the management method and execution timing. GTD is one possible use. External collection, Slack/email access, observation and notifications belong to the caller; composing its tools with Weave does not require a dedicated Weave integration. Preserve flexible operations and stable data guarantees when changing the service.
 
 The intended benefit is less total remembering and management work, with more attention for action and rest. Service correctness, caller workflow quality and user outcomes require separate evidence. Product text must stay within the claim boundaries in product design. See [product design](design/product.md) and [caller responsibilities](design/assistance.md).
 
