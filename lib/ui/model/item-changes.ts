@@ -1,4 +1,5 @@
 import type {UiResult, UiSnapshot} from './types';
+import {validateThreadPostText} from './thread';
 
 /**
  * Pure planning of widget commands into Item change inputs. Every change is a `put_item`, `put_tag` or
@@ -183,6 +184,13 @@ export function planItemWrite(kind: string, payload: Record<string, unknown>, sn
       return {changes: [change]};
     }
     case 'status': return {changes: [{kind: 'put_item', id: text(payload.id, 'id'), status: payload.status}]};
+    case 'post_thread': {
+      const itemId = text(payload.item_id, 'item_id');
+      const postText = text(payload.text, 'text');
+      const invalid = validateThreadPostText(postText);
+      if (invalid) fail('invalid_input', invalid);
+      return {changes: [{kind: 'post_thread', id: createdId, item_id: itemId, text: postText, reply_to: nullableId(payload, 'reply_to')}]};
+    }
     case 'complete': return {changes: [{kind: 'put_item', id: text(payload.id, 'id'), status: 'completed'}]};
     case 'cancel': return {changes: [{kind: 'put_item', id: text(payload.id, 'id'), status: 'dropped'}]};
     case 'reopen': {
