@@ -2,6 +2,7 @@ import type {HostPort} from '../ports';
 import type {UiPreview, UiResult, UiSnapshot} from '../model/types';
 import {PREVIEW_ITEM_ID, changeArguments, planItemWrite} from '../model/item-changes';
 import {validCommentPage} from '../model/comment';
+import {applyReceiptToRead} from '../model/item-read';
 import {changeFeedPage, operationStatusResult, previewResult, receiptResult, resolvedOnlyResult, type ChangeFeedPage, type ItemChangesPage, type ItemFeedReceipt, type ItemOperationLookup, type ItemReceipt} from '../model/item-receipts';
 import {projectItemSnapshot, type Item, type ItemPerspective, type ItemRead, type ItemTagAssignment, type Tag} from '../model/item-projection';
 import {createToolClient} from './tool-client';
@@ -37,8 +38,32 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
   // The request each operation ID was first planned from, with its exact changes, for identical replay.
   const plannedWrites = new Map<string, {request: string; changes: Record<string, unknown>}>();
 
+  /** Undo operation IDs already sent: a resend is a replay whose receipt may be older than the current state. */
+  const sentUndos = new Set<string>();
+
   /** The head and change cursor of the latest Item read, so a history read need not request the head again. */
   let lastHead: {revision: number; change_cursor: string} | null = null;
+
+  /**
+   * The state at one revision: the latest full read, advanced by this client's own committed receipts.
+   * A plan reuses it only while it is exactly the revision the caller writes against; otherwise the state is read again.
+   */
+  let held: ItemRead | null = null;
+
+  async function current(expected: unknown): Promise<ItemRead> {
+    return held !== null && held.revision === expected ? held : (held = await readWire());
+  }
+
+  /** The snapshot after a committed receipt: the held state advanced by it when it is the next revision, else one full read. */
+  async function afterReceipt(receipt: ItemReceipt, now: () => string): Promise<UiSnapshot> {
+    const next = held === null ? null : applyReceiptToRead(held, receipt);
+    if (next !== null && lastHead !== null) {
+      // The change feed's head moves with the receipt; the scope is unchanged within one store epoch.
+      held = next;
+      lastHead = {revision: next.revision, change_cursor: encodeChangeCursor(decodeChangeCursor(lastHead.change_cursor).scope, next.revision)};
+    } else held = await readWire();
+    return projectItemSnapshot(held, now(), receiptResult(receipt));
+  }
 
   async function readItems(): Promise<{revision: number; items: Item[]; cursor: string | null}> {
     const items: Item[] = [];
@@ -107,7 +132,8 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
   }
 
   async function snapshot(now: () => string, result: UiResult | null = null): Promise<UiSnapshot> {
-    return projectItemSnapshot(await readWire(), now(), result ?? undefined);
+    held = await readWire();
+    return projectItemSnapshot(held, now(), result ?? undefined);
   }
 
   return async function call(name: string, args: unknown): Promise<unknown> {
@@ -118,7 +144,7 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
       case 'preview_change': {
         const kind = String(input.kind);
         const payload = input.payload as Record<string, unknown>;
-        const plan = planItemWrite(kind, payload, projectItemSnapshot(await readWire(), now()), PREVIEW_ITEM_ID);
+        const plan = planItemWrite(kind, payload, projectItemSnapshot(await current(input.expectedRevision), now()), PREVIEW_ITEM_ID);
         const warnings = plan.changes.length
           ? (await item('preview_item_change', {schemaVersion: 2, expected_revision: input.expectedRevision, ...changeArguments(plan.changes)}) as {warnings: {id: string; due_at: string}[]}).warnings
           : [];
@@ -150,10 +176,14 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
 
   async function write(name: string, input: Record<string, unknown>, now: () => string): Promise<UiSnapshot> {
     if (name === 'undo_change') {
+      const undoId = String(input.operationId);
+      const resent = sentUndos.has(undoId);
+      sentUndos.add(undoId);
       const receipt = await item('undo_item_change', {
         schemaVersion: 2, operation_id: input.operationId, expected_revision: input.expectedRevision, undo_of: input.undoOf,
       }) as ItemReceipt;
-      return snapshot(now, receiptResult(receipt));
+      // A replayed receipt says nothing about the state now, so show the latest.
+      return resent ? snapshot(now, receiptResult(receipt)) : afterReceipt(receipt, now);
     }
     const operationId = String(input.operationId);
     const expected = input.expectedRevision;
@@ -168,13 +198,13 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
       const receipt = await item('apply_item_change', {schemaVersion: 2, operation_id: operationId, expected_revision: expected, ...retained.changes}) as ItemReceipt;
       return snapshot(now, receiptResult(receipt));
     }
-    const plan = planItemWrite(kind, payload, projectItemSnapshot(await readWire(), now()), await deriveCreatedId(operationId));
+    const plan = planItemWrite(kind, payload, projectItemSnapshot(await current(expected), now()), await deriveCreatedId(operationId));
     if (!plan.changes.length) return snapshot(now, resolvedOnlyResult(operationId, plan.resolved));
     const changeArgs = changeArguments(plan.changes);
     plannedWrites.set(operationId, {request, changes: changeArgs});
     const receipt = await item('apply_item_change', {
       schemaVersion: 2, operation_id: operationId, expected_revision: expected, ...changeArgs,
     }) as ItemReceipt;
-    return snapshot(now, receiptResult(receipt));
+    return afterReceipt(receipt, now);
   }
 }

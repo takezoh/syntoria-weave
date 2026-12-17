@@ -101,7 +101,9 @@ test('host safe-area updates preserve dirty and unknown proposals while applying
  const cssInsets=()=>Object.fromEntries(['top','right','bottom','left'].map(side=>[side,root.style.getPropertyValue('--host-safe-area-'+side)]));
  assert.deepEqual(cssInsets(),{top:'20px',right:'16px',bottom:'30px',left:'12px'});
  selectFirst(f);editText(f);const title=d.getElementById('editTitle');title.focus();title.value='Uncertain title proposal';title.dispatchEvent(new w.Event('input',{bubbles:true}));f.setLost(true);for(let i=0;i<500;i++)await new Promise(r=>setImmediate(r));
- for(const fn of [...f.timers.values()])fn();for(let i=0;i<500;i++)await new Promise(r=>setImmediate(r));for(const fn of [...f.timers.values()])fn();for(let i=0;i<500;i++)await new Promise(r=>setImmediate(r));assert.equal(d.getElementById('unknown').hidden,false);
+ // Wait on the awaited conditions in real time: the save chain is short enough that fixed tick counts finish before the Web Crypto digest that derives the created ID.
+ const until=async ok=>{for(let i=0;i<2000&&!ok();i++)await new Promise(r=>setTimeout(r,5));};
+ for(const fn of [...f.timers.values()])fn();await until(()=>f.requests.some(request=>request.name==='apply_item_change'));for(const fn of [...f.timers.values()])fn();await until(()=>!d.getElementById('unknown').hidden);assert.equal(d.getElementById('unknown').hidden,false);
  const original=f.requests.filter(request=>request.name==='apply_item_change').at(-1).args;
  w.dispatchEvent(new w.MessageEvent('message',{source:w,data:{jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{safeAreaInsets:{top:99,right:-1,bottom:Infinity,left:4}}}}));
  assert.deepEqual(cssInsets(),{top:'20px',right:'16px',bottom:'30px',left:'12px'});assert.equal(title.value,'Uncertain title proposal');assert.equal(d.activeElement,title);assert.equal(d.getElementById('unknown').hidden,false);
