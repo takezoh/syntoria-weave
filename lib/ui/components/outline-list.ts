@@ -30,7 +30,6 @@ export interface ActionRowProps extends DeepReadonly<Omit<ProjectedActionRow,'si
   readonly document: Document;
   readonly iconSvg: (name: string) => string;
   readonly entry: ActionOutlineEntry;
-  readonly mutationBlocked: boolean;
   readonly onComplete: () => void;
   readonly onSelect: (event: MouseEvent) => void;
   readonly onSelectKeyDown: (event: KeyboardEvent) => void;
@@ -100,7 +99,7 @@ export function ActionRow(props: ActionRowProps): HTMLDivElement {
     (action.status === 'completed' ? 'Completed: ' : 'Mark complete: ') + accessibleTitle,
   );
   complete.dataset.mutation = 'true';
-  complete.disabled = action.status === 'completed' || props.mutationBlocked;
+  complete.disabled = action.status === 'completed';
   complete.dataset.focusKey = 'complete:' + entry.key;
 
   const select = createButton(document, iconSvg, title, 'chevron', props.onSelect);

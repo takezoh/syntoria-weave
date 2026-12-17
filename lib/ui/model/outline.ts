@@ -29,7 +29,10 @@ export function createOutlineModel(navigation=createNavigationModel(),catalogTre
   const currentSnapshot=selection.view==='perspective'?(confirmedSnapshot??snapshot as unknown as NavigationSnapshot):snapshot as unknown as NavigationSnapshot;
   const searchSnapshot=flat?{...snapshot,actions:snapshot.actions.map(action=>{const draft=input.drafts?.[action.id];return draft?.dirty?{...action,title:draft.title,notes:draft.notes}:action;})}:snapshot;
   const presentation=flat?navigation.present(searchSnapshot as unknown as NavigationSnapshot,selection):navigation.present(currentSnapshot,selection),actionRows=new Map((flat?searchSnapshot.actions:snapshot.actions).map(action=>[action.id,action]));
-  const reveal=input.creationReveal?.view===selection.view?input.creationReveal.id:null;
+  // A new action is shown wherever it was created, even outside the view's filter, so it can be edited. Only an unfinished action
+  // keeps that exception: once it is completed or dropped it follows the view's own filter like any other action.
+  const revealRow=input.creationReveal?.view===selection.view?actionRows.get(input.creationReveal.id):undefined;
+  const reveal=revealRow&&(revealRow.status==='active'||revealRow.status==='on-hold')?revealRow.id:null;
   let entries:OutlineEntry<UiActionRow>[];
   if(tree){
    entries=catalogTree.outline(snapshot as unknown as NavigationSnapshot,selection.view as 'projects'|'tags',navigation.displayFilter(selection),input.collapsed||[],reveal).map(entry=>entry.kind==='action'?{...entry,action:actionRows.get(entry.id)??entry.action as UiActionRow}:entry);
