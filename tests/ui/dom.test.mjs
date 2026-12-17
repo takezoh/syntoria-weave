@@ -411,7 +411,7 @@ test('the widget lands on Inbox and names the document after the view and what w
  assert.equal(d.getElementById('nowView'),null);assert.equal(d.getElementById('nowCapture'),null);assert.equal(d.querySelector('#viewRail [data-view="now"]'),null);
  assert.equal(d.title,'Inbox');assert.equal(d.title.includes('保存済み'),false);
  assert.equal(d.querySelector('[data-rail-count="inbox"]').textContent,'1');assert.equal(d.querySelector('[data-rail-count="flagged"]').textContent,'1');
- 
+
  d.querySelector('#viewRail [data-view="flagged"]').click();await settle();assert.equal(d.title,'Flagged');
  selectFirst(f);await settle();assert.equal(d.title,'Flagged','opening an Action keeps its text out of the title');
 });
