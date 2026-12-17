@@ -28,7 +28,7 @@ import {createDiscardingEffects} from '../../lib/ui/effects/verification.ts';
 test('verification fixture discards exactly one trusted write response, while still executing request',()=>{
  let receive,armed=true;const sent=[],messages=[];let discarded=0;
  const effects=createDiscardingEffects({send:m=>sent.push(m),listen:fn=>{receive=fn;return ()=>{}},schedule:()=>0,cancel:()=>{}},{consume:()=>{const value=armed;armed=false;return value},discarded:()=>discarded++});
- effects.listen(event=>messages.push(event));effects.send({jsonrpc:'2.0',id:7,method:'tools/call',params:{name:'apply_change'}});assert.equal(sent.length,1);
+ effects.listen(event=>messages.push(event));effects.send({jsonrpc:'2.0',id:7,method:'tools/call',params:{name:'apply_item_change'}});assert.equal(sent.length,1);
  receive({trusted:false,message:{jsonrpc:'2.0',id:7,result:{ok:true}}});assert.equal(discarded,0);
  receive({trusted:true,message:{jsonrpc:'2.0',id:7,method:'tools/call',params:{name:'get_selection_context'}}});assert.equal(discarded,0);
  receive({trusted:true,message:{jsonrpc:'2.0',id:7,method:null,result:{bad:true}}});assert.equal(discarded,0);

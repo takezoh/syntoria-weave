@@ -12,7 +12,7 @@ test('independent SPA keeps its mounted proposal across expiry, account mismatch
  window.fetch=async(path,options={})=>{
   const url=String(path);fetches.push({url,options});
   if(url==='/runtime-config.json')return {ok:true,json:async()=>({apiOrigin:'https://api.example.com',gateOrigin:'https://gate.example.com',appId:'weave-spa',loginRedirectUri:'https://app.example.com/auth-return.html'})};
-  if(url==='https://api.example.com/api/session')return {ok:!expired,status:expired?401:200,json:async()=>({account_scope:identity,csrf_token:'gate-csrf'})};
+  if(url==='https://api.example.com/api/session')return {ok:!expired,status:expired?401:200,json:async()=>({store_scope:identity,csrf_token:'gate-csrf'})};
   if(url==='https://gate.example.com/browser/session')return {ok:true,status:200,json:async()=>({csrf_token:'logout-csrf'})};
   if(url==='https://gate.example.com/browser/logout'){logoutCalls.push({url,options});return {ok:true,status:204};}
   writes.push(JSON.parse(options.body));return {ok:!expired,status:expired?401:200,json:async()=>expired?{error:'unauthenticated'}:{revision:1}};
@@ -29,7 +29,7 @@ test('independent SPA keeps its mounted proposal across expiry, account mismatch
   const request={jsonrpc:'2.0',id:7,method:'tools/call',params:{name:'apply_change',arguments:{operationId:'retained-exact-id',expectedRevision:0}}};
   const send=()=>window.dispatchEvent(new window.MessageEvent('message',{source:originalFrame,origin:window.location.origin,data:request}));
   expired=true;send();await settle();assert.deepEqual(writes,[request.params]);assert.equal(frame.contentWindow,originalFrame);assert.equal(window.document.querySelector('#access').hidden,false);
-  assert.equal(fetches.at(-1).url,'https://api.example.com/api/actions');assert.equal(fetches.at(-1).options.credentials,'include');assert.equal(fetches.at(-1).options.headers['X-CSRF-Token'],'gate-csrf');
+  assert.equal(fetches.at(-1).url,'https://api.example.com/api/items');assert.equal(fetches.at(-1).options.credentials,'include');assert.equal(fetches.at(-1).options.headers['X-CSRF-Token'],'gate-csrf');
   window.document.querySelector('#login').click();
   const loginUrl=new URL(opens[0].url);assert.equal(opens[0].target,'_blank');assert.match(opens[0].features,/noopener/);assert.equal(loginUrl.origin,'https://gate.example.com');assert.equal(loginUrl.pathname,'/browser/login');assert.equal(loginUrl.searchParams.get('app_id'),'weave-spa');assert.equal(loginUrl.searchParams.get('redirect_uri'),'https://app.example.com/auth-return.html');
   expired=false;identity='different';notify({data:{type:'session-refresh'}});await settle();send();await settle();assert.equal(writes.length,1);assert.match(window.document.querySelector('#message').textContent,/different account/);assert.equal(frame.contentWindow,originalFrame);
@@ -54,7 +54,7 @@ test('independent SPA opens only web and mail links requested by its workspace',
  window.fetch=async path=>{
   const url=String(path);
   if(url==='/runtime-config.json')return {ok:true,json:async()=>({apiOrigin:'https://api.example.com',gateOrigin:'https://gate.example.com',appId:'weave-spa',loginRedirectUri:'https://app.example.com/auth-return.html'})};
-  if(url==='https://api.example.com/api/session')return {ok:true,status:200,json:async()=>({account_scope:'original',csrf_token:'gate-csrf'})};
+  if(url==='https://api.example.com/api/session')return {ok:true,status:200,json:async()=>({store_scope:'original',csrf_token:'gate-csrf'})};
   throw new Error('Unexpected request.');
  };
  try{
@@ -75,7 +75,7 @@ test('independent SPA names its tab after the workspace view and the configured 
  window.fetch=async path=>{
   const url=String(path);
   if(url==='/runtime-config.json')return {ok:true,json:async()=>({apiOrigin:'https://api.example.com',gateOrigin:'https://gate.example.com',appId:'weave-spa',loginRedirectUri:'https://app.example.com/auth-return.html',appName:'Example Actions'})};
-  if(url==='https://api.example.com/api/session')return {ok:true,status:200,json:async()=>({account_scope:'original',csrf_token:'gate-csrf'})};
+  if(url==='https://api.example.com/api/session')return {ok:true,status:200,json:async()=>({store_scope:'original',csrf_token:'gate-csrf'})};
   throw new Error('Unexpected request.');
  };
  try{
@@ -98,7 +98,7 @@ test('Access same-origin reauthentication retains the mounted proposal and never
  window.open=(url)=>{opens.push(url);return null;};
  window.fetch=async(path,options={})=>{const url=String(path);calls.push(url);
   if(url==='/runtime-config.json'){assert.equal(options.credentials,'same-origin','the protected runtime config needs the Access cookie');return {ok:true,json:async()=>({apiOrigin:'https://app.example.com',authProvider:'access'})};}
-  if(url==='https://app.example.com/api/session')return {ok:!expired,status:expired?401:200,json:async()=>({account_scope:'same-owner',csrf_token:'access-csrf'})};
+  if(url==='https://app.example.com/api/session')return {ok:!expired,status:expired?401:200,json:async()=>({store_scope:'same-owner',csrf_token:'access-csrf'})};
   throw new Error('Unexpected external authentication call');
  };
  try{

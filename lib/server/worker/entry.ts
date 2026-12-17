@@ -26,10 +26,18 @@ function json(data: unknown, status = 200, headers: HeadersInit = {}) {
   return Response.json(data, { status, headers: { ...privateHeaders, ...headers } });
 }
 
-function privateAsset(asset: Response) {
+/** The widget is an inline document embedded only by the same-origin shell; every other asset keeps the strict policy. */
+function privateAsset(asset: Response, pathname: string) {
   const headers = new Headers(asset.headers);
   for (const [name, value] of Object.entries(privateHeaders)) headers.set(name, value);
-  headers.set('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  if (pathname === '/workspace.html') {
+    headers.set('x-frame-options', 'SAMEORIGIN');
+    headers.set('content-security-policy', "frame-ancestors 'self'");
+  } else {
+    headers.set('x-frame-options', 'DENY');
+    headers.set('referrer-policy', 'no-referrer');
+    headers.set('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  }
   return new Response(asset.body, { status: asset.status, headers });
 }
 
@@ -48,6 +56,7 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
       const allowed = channel === 'mcp' ? (env.MCP_ORIGIN ?? env.APP_ORIGIN) : env.APP_ORIGIN;
       if (url.origin !== allowed) return json({ error: { code: 'not_found' } }, 404);
       if (url.pathname === '/healthz' && request.method === 'GET') return json({ ok: true });
+      if (url.pathname === '/runtime-config.json' && request.method === 'GET') return json({ apiOrigin: allowed, authProvider: 'access', appName: null });
       try {
         if (metadata) {
           if (request.method !== 'GET' || !env.MCP_AUTHORIZATION_SERVER) return json({ error: { code: 'not_found' } }, 404);
@@ -125,7 +134,7 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
         }
         if (url.pathname.startsWith('/api/') || !['GET', 'HEAD'].includes(request.method))
           return json({ error: { code: 'not_found' } }, 404);
-        return privateAsset(await env.ASSETS.fetch(request));
+        return privateAsset(await env.ASSETS.fetch(request), url.pathname);
       } catch (error) {
         const status = error instanceof ActionError ? error.status : 503;
         const code = error instanceof ActionError ? error.code : 'unavailable';
