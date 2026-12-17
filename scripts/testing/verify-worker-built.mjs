@@ -95,6 +95,21 @@ test('built Web and Bot Workers share D1, reject a competing revision, and roll 
   await assert.rejects(database.prepare("INSERT OR REPLACE INTO item_head VALUES ('user-b',0,'epoch-b')").run());
   assert.equal((await mf.dispatchFetch(origin + '/mcp')).status, 404);
   assert.equal((await mf.dispatchFetch(botOrigin + '/api/session')).status, 404);
+  const botWorker = await mf.getWorker('items-b');
+  for (const prefix of ['preview.', 'version-preview.']) {
+    const previewOrigin = botOrigin.replace('https://', 'https://' + prefix);
+    for (const [path, request] of [
+      ['/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + jwtB, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_items', arguments: {} } }) }],
+      ['/api/session', { headers: { 'cf-access-jwt-assertion': jwtWeb } }],
+      ['/items.js', { headers: { 'cf-access-jwt-assertion': jwtWeb } }],
+      ['/.well-known/oauth-protected-resource/mcp', {}],
+    ]) {
+      const denied = await botWorker.fetch(previewOrigin + path, request);
+      assert.equal(denied.status, 404);
+      assert.deepEqual(await denied.json(), { error: { code: 'not_found' } });
+    }
+  }
   assert.equal((await workerA.fetch(origin + '/index.html')).status, 401);
   const asset = await workerA.fetch(origin + '/items.js', { headers: { 'cf-access-jwt-assertion': jwtWeb } });
   assert.equal(asset.status, 200);

@@ -6,7 +6,7 @@ import { createCutoverControl, sealCutoverSource, validateCutoverPlan } from './
 import { cloudflareCutoverTarget } from './cloudflare-cutover-d1.mjs';
 import { captureRemoteCutoverSource } from './cloudflare-cutover-source.mjs';
 
-const argc = { capture: 2, import: 3, assess: 4, release: 5, refence: 2 };
+const argc = { preflight: 1, capture: 2, import: 3, assess: 4, release: 5, refence: 2 };
 
 async function readPrivate(path) {
   const file = await open(path, 'r');
@@ -57,6 +57,7 @@ async function run([command, ...args]) {
   const token = await readCredential();
   if (!/^[\x21-\x7e]{1,2048}$/u.test(token)) throw new Error('invalid_cutover_credential');
   const control = createCutoverControl({ target: cloudflareCutoverTarget(plan, token), now: () => new Date().toISOString() });
+  if (command === 'preflight') return control.preflight(plan);
   if (command === 'refence') return control.refence(plan, await readPrivate(captureFile));
   const capture = await readPrivate(captureFile);
   const ledger = await readPrivate(ledgerFile);

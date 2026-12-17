@@ -26,7 +26,8 @@ export function validateCutoverPlan(plan) {
       || !host.test(entry.host) || !text(entry.old_version) || !uuid.test(entry.old_version) || !text(entry.new_version)
       || !uuid.test(entry.new_version) || entry.old_version === entry.new_version)
     || t.web.host === t.bot.host || t.web.worker === t.bot.worker
-    || Object.hasOwn(t.web, 'route')
+    || ['route', 'domain_mode', 'preview'].some(key => Object.hasOwn(t.web, key))
+    || (Object.hasOwn(t.bot, 'domain_mode') && (t.bot.domain_mode !== 'preview_only' || !Object.hasOwn(t.bot, 'route')))
     || !text(plan.web_audience) || !audience.test(plan.web_audience) || !text(plan.mcp_audience) || !audience.test(plan.mcp_audience)
     || plan.web_audience === plan.mcp_audience || !text(s.host) || !text(s.database) || !Number.isSafeInteger(s.port) || s.port < 1 || s.port > 65535 || !sha.test(s.fence_sha256))
     fail('invalid_cutover_plan');
@@ -35,6 +36,12 @@ export function validateCutoverPlan(plan) {
     if (!route || Object.keys(route).length !== 3
       || !text(route.id) || !cloudflareId.test(route.id) || !text(route.zone_id) || !cloudflareId.test(route.zone_id)
       || route.pattern !== t.bot.host + '/*') fail('invalid_cutover_plan');
+  }
+  if (Object.hasOwn(t.bot, 'preview')) {
+    const { preview } = t.bot;
+    if (t.bot.domain_mode !== 'preview_only' || !preview || Object.keys(preview).length !== 2
+      || !text(preview.id) || !cloudflareId.test(preview.id)
+      || !text(preview.deployment_id) || !uuid.test(preview.deployment_id)) fail('invalid_cutover_plan');
   }
   return plan;
 }
@@ -77,6 +84,12 @@ export function createCutoverControl({ target, now }) {
   async function verifyIdentity(plan, ingress) {
     validateCutoverPlan(plan);
     if (canonical(await target.identity(plan, ingress)) !== canonical(plan.target)) fail('target_identity_mismatch');
+  }
+
+  async function preflight(plan) {
+    await verifyIdentity(plan, 'legacy');
+    await target.checkEmpty();
+    return {};
   }
 
   function headMatches(plan, state) {
@@ -132,8 +145,9 @@ export function createCutoverControl({ target, now }) {
   }
 
   return {
+    preflight,
     async import(plan, capture, ledger) {
-      await verifyIdentity(plan, 'legacy');
+      await preflight(plan);
       const expected = stagedBackup(plan, capture, ledger);
       const observed = await target.load(plan, expected);
       if (expected.manifest.sha256 !== observed.manifest.sha256) fail('d1_readback_mismatch');

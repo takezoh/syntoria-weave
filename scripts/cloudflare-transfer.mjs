@@ -307,6 +307,17 @@ export async function captureD1Backup(database) {
   return createBackup(Object.fromEntries(tables.map(([table], index) => [table, sorted(results[index].results)])));
 }
 
+export async function checkEmptyD1CutoverTarget(database) {
+  const checks = Object.entries(targetTables).map(([table, columns]) => {
+    const selected = table === 'migration_fences' ? [...columns, 'generation'] : columns;
+    return 'EXISTS(SELECT rowid,' + selected.join(',') + ' FROM ' + table + ')';
+  });
+  const observed = await database.withSession('first-primary')
+    .prepare('SELECT (' + checks.join(' OR ') + ') AS has_rows').first();
+  if (observed?.has_rows === 1) throw new Error('target_not_empty');
+  if (observed?.has_rows !== 0) throw new Error('d1_query_failed');
+}
+
 export async function readFencedD1Tables(session) {
   const tables = emptyTables();
   for (const [table, columns] of Object.entries(targetTables)) {
