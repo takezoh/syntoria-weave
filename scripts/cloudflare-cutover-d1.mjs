@@ -59,6 +59,10 @@ function versionBindings(observed, expected) {
   return bindings;
 }
 
+function matchesWorkerRoute(observed, expected, worker) {
+  return observed?.id === expected.id && observed.pattern === expected.pattern && observed.script === worker;
+}
+
 function verifyEntranceEvidence(plan, role, phase, { subdomain, domains, routes, candidate, legacy, current }) {
   const entry = plan.target[role];
   const bindings = versionBindings(candidate, entry.new_version);
@@ -72,10 +76,13 @@ function verifyEntranceEvidence(plan, role, phase, { subdomain, domains, routes,
   if (phase === 'legacy' && versionBindings(legacy, entry.old_version).some(row => row.type !== 'plain_text' && row.type !== 'assets'))
     throw new Error('legacy_target_not_isolated');
   const domain = domains?.[0];
+  const route = entry.route;
   if (subdomain?.enabled !== false || subdomain.previews_enabled !== false
     || !Array.isArray(domains) || domains.length !== 1 || domain?.hostname !== entry.host
     || domain.service !== entry.worker || domain.environment !== 'production'
-    || domain.enabled === false || domain.previews_enabled === true || !Array.isArray(routes) || routes.length !== 0)
+    || domain.enabled === false || domain.previews_enabled === true
+    || !Array.isArray(routes) || routes.length !== (route ? 1 : 0)
+    || (route && (domain.zone_id !== route.zone_id || !matchesWorkerRoute(routes[0], route, entry.worker))))
     throw new Error('target_ingress_mismatch');
   const deployment = current?.deployments?.[0]?.versions;
   const servingVersion = phase === 'legacy' ? entry.old_version : entry.new_version;
@@ -84,11 +91,12 @@ function verifyEntranceEvidence(plan, role, phase, { subdomain, domains, routes,
 }
 
 export function cloudflareCutoverTarget(plan, token, send = fetch) {
-  const scope = 'https://api.cloudflare.com/client/v4/accounts/' + plan.target.account_id;
+  const api = 'https://api.cloudflare.com/client/v4';
+  const account = '/accounts/' + plan.target.account_id;
   const db = '/d1/database/' + plan.target.database_id;
   const deadline = AbortSignal.timeout(300_000);
   async function request(path, body) {
-    const response = await send(scope + path, {
+    const response = await send(api + path, {
       method: body === undefined ? 'GET' : 'POST', redirect: 'error',
       headers: { authorization: 'Bearer ' + token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -99,7 +107,7 @@ export function cloudflareCutoverTarget(plan, token, send = fetch) {
     return data.result;
   }
   async function query(batch) {
-    const results = await request(db + '/query', { batch });
+    const results = await request(account + db + '/query', { batch });
     if (!Array.isArray(results) || results.length !== batch.length
       || results.some(row => row.success !== true || !Array.isArray(row.results))) throw new Error('d1_query_failed');
     return results;
@@ -117,9 +125,9 @@ export function cloudflareCutoverTarget(plan, token, send = fetch) {
   }) };
   async function verifyEntrance(role, phase) {
     const entry = plan.target[role];
-    const worker = '/workers/scripts/' + entry.worker;
-    const domainRecords = '/workers/domains/records?environment=production&per_page=50&service=' + entry.worker;
-    const routeRecords = '/workers/services/' + entry.worker + '/environments/production/routes';
+    const worker = account + '/workers/scripts/' + entry.worker;
+    const domainRecords = account + '/workers/domains/records?environment=production&per_page=50&service=' + entry.worker;
+    const routeRecords = account + '/workers/services/' + entry.worker + '/environments/production/routes';
     const [subdomain, domains, routes, candidate, legacy] = await Promise.all([
       request(worker + '/subdomain'), request(domainRecords), request(routeRecords),
       request(worker + '/versions/' + entry.new_version),
@@ -127,10 +135,15 @@ export function cloudflareCutoverTarget(plan, token, send = fetch) {
     ]);
     const current = await request(worker + '/deployments');
     verifyEntranceEvidence(plan, role, phase, { subdomain, domains, routes, candidate, legacy, current });
+    if (entry.route) {
+      const route = await request('/zones/' + entry.route.zone_id + '/workers/routes/' + entry.route.id);
+      if (!matchesWorkerRoute(route, entry.route, entry.worker) || route.request_limit_fail_open !== false)
+        throw new Error('target_ingress_mismatch');
+    }
   }
 
   return d1CutoverTarget(binding, async (_plan, phase) => {
-    const database = await request(db);
+    const database = await request(account + db);
     const identity = { ...plan.target, database_id: database?.uuid ?? database?.id, database_name: database?.name };
     if (phase && identity.database_id === plan.target.database_id && identity.database_name === plan.target.database_name) {
       await Promise.all([verifyEntrance('web', phase), verifyEntrance('bot', phase)]);

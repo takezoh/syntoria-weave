@@ -15,7 +15,7 @@ Use this procedure for the one-owner Web and Bot deployment. Confirm the operati
    pnpm exec wrangler versions upload --config "$BOT_CONFIG" --no-bundle
    ```
 
-   Use the returned version IDs. Verify both old versions still serve at 100%, with workers.dev and preview URLs disabled. The rendered configs contain no domain, route, or Queue triggers. Use version commands for the existing Workers and leave their triggers in place. Keep new subscriptions and external delivery disabled during cutover. Bot snapshot and change-feed synchronization use MCP and D1.
+   Use the returned version IDs. Verify both old versions still serve at 100%, with workers.dev and preview URLs disabled. The rendered configs contain no domain, route, or Queue triggers. Use version commands for the existing Workers and leave their triggers in place. Keep new subscriptions and external delivery disabled during cutover. Bot snapshot and change-feed synchronization use MCP and D1. Review callers of the old MCP tools using available aggregate traffic and the operators' active configurations. The public URL can stay the same while existing callers need new tool names, arguments, credentials, and a fresh cursor. Resolve active dependencies before stopping the legacy service.
 2. Record the release inputs in a private plan. This example uses placeholder values. Set `source.fence_sha256` after step 3 from the retained evidence of the old write fence, stopped delivery, and stable watermark. Use a new epoch for each newly staged database or restoration.
 
    ```json
@@ -34,7 +34,12 @@ Use this procedure for the one-owner Web and Bot deployment. Confirm the operati
          "worker": "example-items-bot",
          "host": "bot.example.test",
          "old_version": "66666666-6666-4666-8666-666666666666",
-         "new_version": "77777777-7777-4777-8777-777777777777"
+         "new_version": "77777777-7777-4777-8777-777777777777",
+         "route": {
+           "id": "11111111222222223333333344444444",
+           "zone_id": "55555555666666667777777788888888",
+           "pattern": "bot.example.test/*"
+         }
        }
      },
      "source": {
@@ -51,6 +56,8 @@ Use this procedure for the one-owner Web and Bot deployment. Confirm the operati
      "mcp_audience": "example-bot"
    }
    ```
+
+   Keep `target.bot.route` only when retaining the one approved existing route for the entire Bot host. Record its exact pattern and ID from the production Worker environment's route list. Confirm its zone is the Custom Domain's zone, and read the route by ID in that zone to confirm its pattern, script and disabled fail-open behavior. The Web route list must be empty. The Bot route list must be empty when the plan omits its route.
 
    In a separate credential ledger set `owner_id` and `credentials`. Use the exact `item_credentials` columns: `issuer`, `subject`, `channel`, `actor_id`, `actor_kind`, `version`, `enabled`, and `can_write`. Use integers for versions and numeric booleans. The enabled Web credential is the approved person's Access subject, issued for the current Web app. Include only approved Bot service credentials and preserve any required disabled credentials. Credentials contain verified identifiers, never JWTs or client secrets.
 
@@ -82,7 +89,7 @@ Use this procedure for the one-owner Web and Bot deployment. Confirm the operati
 
    Capture requires the approved host, port and database, validated TLS and SCRAM-PLUS on pg 8.23.1. It verifies privileges, table visibility, schema and journal inside one read-only repeatable-read transaction with a 3-second connection and 30-second capture limit. The catalog size ceiling is 64 MiB, and the per-statement timeout is 5 seconds. The same transaction captures v10 business tables and the four operational tables. The export login requires administrative export privileges. A prior successful aggregate probe does not establish these privileges.
 
-   The import uses bound statements and the existing staged importer even for small snapshots. It checks that each saved old version serves at 100% on its recorded domain, has only the known text or asset binding types, and has no additional route, workers.dev, or preview exposure. It checks both uploaded versions by exact ID, including their shared `DATA` ID, owner and email, origins, issuer, audiences, and the Web asset binding. Review the legacy versions and their Gateway upstream as part of the source stop evidence. The importer begins with the owner and closed fence and verifies the rows before installing credentials. On interruption leave both old versions in place and keep the partial D1 unreachable by the entrances. A repeat import into that DB fails. Assessment reads every table in bounded pages from the closed target, checks the owner and epoch, and compares the live credential ledger and the v5 logical digests. It preserves Item content, placement, references and View definitions. The transfer excludes Collaboration and old Undo bodies and retains independent operation IDs. Resolve active subscriptions, pending work, unknown tables and mismatches before accepting the result. [Transfer behavior](cloudflare-candidate.md#synthetic-migration-and-recovery)
+   The import uses bound statements and the existing staged importer even for small snapshots. It checks that each saved old version serves at 100% on its recorded domain and has only the known text or asset binding types. It rejects workers.dev and preview exposure, extra routes, and any missing or changed approved Bot route. It checks both uploaded versions by exact ID, including their shared `DATA` ID, owner and email, origins, issuer, audiences, and the Web asset binding. Review the legacy versions and their Gateway upstream as part of the source stop evidence. The importer begins with the owner and closed fence and verifies the rows before installing credentials. On interruption leave both old versions in place and keep the partial D1 unreachable by the entrances. A repeat import into that DB fails. Assessment reads every table in bounded pages from the closed target, checks the owner and epoch, and compares the live credential ledger and the v5 logical digests. It preserves Item content, placement, references and View definitions. The transfer excludes Collaboration and old Undo bodies and retains independent operation IDs. Resolve active subscriptions, pending work, unknown tables and mismatches before accepting the result. [Transfer behavior](cloudflare-candidate.md#synthetic-migration-and-recovery)
 
 ## Deploy the pinned versions and resume writes
 
@@ -101,7 +108,7 @@ Use this procedure for the one-owner Web and Bot deployment. Confirm the operati
 	pnpm db:worker:cutover release "$PLAN" "$SOURCE" "$CREDENTIAL_LEDGER" "$ASSESSMENT" "$SIGNOFF"
    ```
 
-   The command requires each intended domain on its original Worker and both pinned candidate versions at 100% with the same D1 and identity configuration, compares fresh readback with the approval, then changes the closed fence with an atomic generation, revision and credential check. It reads back the committed D1 transition. Worker deployment and D1 are separate control planes, so keep deployment ownership exclusive through release completion. After acknowledgement, perform the approved Web write and replay check and verify Bot feed catch-up. A successful verification write counts as the first D1 business write. Resume normal callers only with the old writers still stopped.
+   The command rechecks both entrances and the approved Bot route, including its zone record, and requires both pinned candidate versions at 100% with the same D1 and identity configuration. It compares fresh readback with the approval, then changes the closed fence with an atomic generation, revision and credential check. It reads back the committed D1 transition. Worker deployment and D1 are separate control planes, so keep deployment ownership exclusive through release completion. After acknowledgement, perform the approved Web write and replay check and verify Bot feed catch-up. A successful verification write counts as the first D1 business write. Resume normal callers only with the old writers still stopped.
 
 ## Stop the target and decide whether the old route can reopen
 
@@ -116,4 +123,4 @@ Use this procedure for the one-owner Web and Bot deployment. Confirm the operati
 
    For `hold`, preserve D1, the active epoch, the receipts and the delivery records. Reconcile a possibly committed operation and use a forward repair or a separately verified D1 recovery. A route change alone cannot move new D1 writes back into PostgreSQL. The old resources stay available for verification and controlled rollback. Retire them under separate approval.
 
-The operator needs authorized source export and target D1 credentials, read access to both Worker configurations and deployments, and authority to upload, deploy, and restore versions of those Workers. Confirm the approved Bot service credential and whether its existing Access app needs a separately approved policy change. Confirm the stopped-write and delivery procedure, outage, and restore owner. The Cloudflare management adapter has local coverage with synthetic API responses. Actual version upload, deployment, recovery, and Access acceptance need hosted verification.
+The operator needs authorized source export and target D1 credentials, read access to both Worker configurations and deployments and the approved Bot zone route, and authority to upload, deploy, and restore versions of those Workers. Confirm the approved Bot service credential and whether its existing Access app needs a separately approved policy change. Confirm the stopped-write and delivery procedure, outage, and restore owner. The Cloudflare management adapter has local coverage with synthetic API responses. Actual version upload, deployment, recovery, and Access acceptance need hosted verification.
