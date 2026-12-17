@@ -111,7 +111,23 @@ test('built Web and Bot Workers share D1, reject a competing revision, and roll 
     }
   }
   assert.equal((await workerA.fetch(origin + '/index.html')).status, 401);
-  // The Web shell's script is a Worker asset that relays to the Item API; HTML assets are not served by this harness.
+  const pageHeaders = { 'cf-access-jwt-assertion': jwtWeb };
+  const workspaceRedirect = await mf.dispatchFetch(origin + '/workspace.html', { headers: pageHeaders, redirect: 'manual' });
+  assert.equal(workspaceRedirect.status, 307);
+  assert.equal(workspaceRedirect.headers.get('location'), '/workspace');
+  for (const path of ['/workspace.html', '/workspace']) {
+    const workspace = await mf.dispatchFetch(origin + path, { headers: pageHeaders });
+    assert.equal(workspace.status, 200);
+    assert.equal(workspace.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(workspace.headers.get('content-security-policy'), "frame-ancestors 'self'");
+    assert.match(await workspace.text(), /ui\/initialize/);
+  }
+  const shell = await mf.dispatchFetch(origin + '/', { headers: pageHeaders });
+  assert.equal(shell.status, 200);
+  assert.equal(shell.headers.get('x-frame-options'), 'DENY');
+  assert.match(shell.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.equal(shell.headers.get('referrer-policy'), 'no-referrer');
+  // The Web shell's script is a Worker asset that relays to the Item API.
   const shellScript = (await readdir(out + 'assets/assets')).find(name => /^index-.*\.js$/.test(name));
   assert.ok(shellScript, 'the built Web shell script is present');
   const asset = await workerA.fetch(origin + '/assets/' + shellScript, { headers: { 'cf-access-jwt-assertion': jwtWeb } });

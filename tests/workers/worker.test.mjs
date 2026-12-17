@@ -7,7 +7,7 @@ import { requestRedrive } from '../../scripts/cloudflare-redrive.mjs';
 import { createItemBotStore, createMcpItemReader, syncItemBot } from '../../scripts/item-bot.mjs';
 import { sqliteBinding } from '../helpers/item-sqlite.mjs';
 import { matchesOwnerPolicy } from '../../lib/server/worker/access.ts';
-import { createItemWorker } from '../../lib/server/worker/entry.ts';
+import { createItemWorker, privateAssetCsp } from '../../lib/server/worker/entry.ts';
 
 const ownerEmail = 'alice@example.test';
 const botClient = 'fedcba9876543210fedcba9876543210.access';
@@ -66,6 +66,31 @@ test('owner policy distinguishes the signed human from a service credential', ()
   assert.equal(matchesOwnerPolicy({ kind: 'user', email: undefined }, 'mcp', ownerEmail), false);
   assert.equal(matchesOwnerPolicy({ kind: 'bot', email: ownerEmail }, 'web', ownerEmail), false);
   assert.equal(matchesOwnerPolicy({ kind: 'bot', email: undefined }, 'mcp', ownerEmail), true);
+});
+
+test('private asset CSP permits same-origin framing only for the widget document', () => {
+  assert.equal(privateAssetCsp('/workspace.html'), "frame-ancestors 'self'");
+  assert.equal(privateAssetCsp('/workspace'), "frame-ancestors 'self'");
+  const strict = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+  for (const pathname of ['/', '/index.html', '/auth-return.html', '/auth-return', '/workspace/', '/assets/index.js']) {
+    assert.equal(privateAssetCsp(pathname), strict);
+  }
+});
+
+test('response headers allow only the same-origin shell to frame the workspace document', async t => {
+  const { request, browser } = await fixture(t);
+  const headers = { 'cf-access-jwt-assertion': browser };
+  for (const path of ['/workspace.html', '/workspace']) {
+    const response = await request(path, { headers });
+    assert.equal(response.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(response.headers.get('content-security-policy'), "frame-ancestors 'self'");
+  }
+  for (const path of ['/', '/index.html', '/auth-return.html', '/auth-return', '/workspace/', '/assets/index.js']) {
+    const response = await request(path, { headers });
+    assert.equal(response.headers.get('x-frame-options'), 'DENY');
+    assert.equal(response.headers.get('content-security-policy'), "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+  }
 });
 
 test('the Worker binds Access subjects to a channel and blocks browser writes without same-origin CSRF', async t => {
