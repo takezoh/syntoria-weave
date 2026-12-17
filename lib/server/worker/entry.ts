@@ -26,18 +26,23 @@ function json(data: unknown, status = 200, headers: HeadersInit = {}) {
   return Response.json(data, { status, headers: { ...privateHeaders, ...headers } });
 }
 
+const strictAssetCsp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/** Cloudflare Static Assets redirects `/workspace.html` to `/workspace`; both URL paths name the widget document. */
+const widgetDocumentPaths: ReadonlySet<string> = new Set(['/workspace.html', '/workspace']);
+
+/** Pure CSP for private assets: only the widget document may be framed, and only by the same-origin shell. */
+export function privateAssetCsp(pathname: string) {
+  return widgetDocumentPaths.has(pathname) ? "frame-ancestors 'self'" : strictAssetCsp;
+}
+
 /** The widget is an inline document embedded only by the same-origin shell; every other asset keeps the strict policy. */
 function privateAsset(asset: Response, pathname: string) {
   const headers = new Headers(asset.headers);
   for (const [name, value] of Object.entries(privateHeaders)) headers.set(name, value);
-  if (pathname === '/workspace.html') {
-    headers.set('x-frame-options', 'SAMEORIGIN');
-    headers.set('content-security-policy', "frame-ancestors 'self'");
-  } else {
-    headers.set('x-frame-options', 'DENY');
-    headers.set('referrer-policy', 'no-referrer');
-    headers.set('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-  }
+  const widget = widgetDocumentPaths.has(pathname);
+  headers.set('x-frame-options', widget ? 'SAMEORIGIN' : 'DENY');
+  if (!widget) headers.set('referrer-policy', 'no-referrer');
+  headers.set('content-security-policy', privateAssetCsp(pathname));
   return new Response(asset.body, { status: asset.status, headers });
 }
 
