@@ -4,6 +4,7 @@ import { compareCutover, createBackup, stageCutover } from './cloudflare-transfe
 import { releaseFences } from './cloudflare-reconcile.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+const cloudflareId = /^[a-f0-9]{32}$/u;
 const sha = /^[a-f0-9]{64}$/u;
 const label = /^[a-z][a-z0-9-]{0,62}$/u;
 const host = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]+$/u;
@@ -19,15 +20,22 @@ export function validateCutoverPlan(plan) {
   const t = plan?.target, s = plan?.source;
   if (!t || !s || !text(plan.access_issuer) || !issuer.test(plan.access_issuer) || !text(plan.owner_id)
     || !text(plan.owner_email) || !/^[^@\s]+@[^@\s]+$/u.test(plan.owner_email)
-    || !uuid.test(plan.epoch) || !/^[a-f0-9]{32}$/u.test(t.account_id)
+    || !uuid.test(plan.epoch) || !cloudflareId.test(t.account_id)
     || !uuid.test(t.database_id) || !label.test(t.database_name)
     || [t.web, t.bot].some(entry => !entry || !text(entry.worker) || !label.test(entry.worker) || !text(entry.host)
       || !host.test(entry.host) || !text(entry.old_version) || !uuid.test(entry.old_version) || !text(entry.new_version)
       || !uuid.test(entry.new_version) || entry.old_version === entry.new_version)
     || t.web.host === t.bot.host || t.web.worker === t.bot.worker
+    || Object.hasOwn(t.web, 'route')
     || !text(plan.web_audience) || !audience.test(plan.web_audience) || !text(plan.mcp_audience) || !audience.test(plan.mcp_audience)
     || plan.web_audience === plan.mcp_audience || !text(s.host) || !text(s.database) || !Number.isSafeInteger(s.port) || s.port < 1 || s.port > 65535 || !sha.test(s.fence_sha256))
     fail('invalid_cutover_plan');
+  if (Object.hasOwn(t.bot, 'route')) {
+    const { route } = t.bot;
+    if (!route || Object.keys(route).length !== 3
+      || !text(route.id) || !cloudflareId.test(route.id) || !text(route.zone_id) || !cloudflareId.test(route.zone_id)
+      || route.pattern !== t.bot.host + '/*') fail('invalid_cutover_plan');
+  }
   return plan;
 }
 
