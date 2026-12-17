@@ -8,7 +8,7 @@ const NOW = '2026-10-03T00:00:00.000Z';
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const op = n => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
 
-async function fixture() {
+async function fixture({lose = () => false} = {}) {
   const actions = Array.from({length: 60}, (_, i) => ({id: uuid(100 + i), title: 'Action ' + i, order: i, status: 'active', parent_id: null, project_id: null}));
   actions.push({id: uuid(200), title: 'Parent', order: 100, status: 'active', parent_id: null, project_id: null});
   actions.push({id: uuid(201), title: 'Child 1', order: 1, status: 'active', parent_id: uuid(200), project_id: null});
@@ -16,7 +16,12 @@ async function fixture() {
   const state = {schemaVersion: 2, revision: 1, projects: [{id: uuid(1), name: 'Project', order: 1}], tags: [{id: uuid(2), name: 'Tag'}, {id: uuid(3), name: 'Tag B'}], perspectives: [], actions};
   const host = await createItemWidgetHost(state);
   const wire = [];
-  const stub = {request: async (_method, params) => { wire.push(params.name); return host.invoke(params.name, params.arguments); }, notify() {}, registerRequestHandler: () => () => {}, subscribe: () => () => {}, subscribeContext: () => () => {}, dispose() {}};
+  const stub = {request: async (_method, params) => {
+    wire.push(params.name);
+    const result = await host.invoke(params.name, params.arguments);
+    if (lose(params)) throw Object.assign(new Error('The response was lost.'), {code: 'outcome_unknown'});
+    return result;
+  }, notify() {}, registerRequestHandler: () => () => {}, subscribe: () => () => {}, subscribeContext: () => () => {}, dispose() {}};
   const call = createItemToolClient(stub, Promise.resolve(), undefined, () => NOW);
   return {host, wire, call};
 }
@@ -112,7 +117,7 @@ test('a receipt advances a read only when it is the next revision and keeps stor
   const receipt = revision => ({operation_id: 'x', revision, actor: {id: 'o', kind: 'user'}, committed_at: NOW, undo_of: null, changes: [
     {table: 'items', before: null, after: item('b')}, {table: 'items', before: item('c'), after: null},
     {table: 'assignments', before: null, after: {item_id: 'a', tag_id: 't1', revision: 6}},
-    {table: 'posts', before: null, after: {id: 'k', item_id: 'a'}},
+    {table: 'comments', before: null, after: {id: 'k', item_id: 'a'}},
   ]});
   assert.equal(applyReceiptToRead(read, receipt(7)), null);
   assert.equal(applyReceiptToRead(read, receipt(5)), null);
@@ -122,4 +127,49 @@ test('a receipt advances a read only when it is the next revision and keeps stor
   assert.deepEqual(next.assignments.map(row => row.tag_id), ['t1', 't2']);
   assert.equal(read.revision, 5);
   assert.deepEqual(read.items.map(row => row.id), ['a', 'c']);
+});
+
+test('a saved edit advances the change feed head so the next history read includes its receipt', async () => {
+  const {call} = await fixture();
+  let snapshot = await call('read_items');
+  const before = await call('list_recent_changes', {limit: 20});
+  snapshot = await call('apply_change', {schemaVersion: 2, operationId: op(1), expectedRevision: snapshot.revision, kind: 'edit', payload: {id: uuid(100), title: 'Renamed'}});
+  const after = await call('list_recent_changes', {limit: 20});
+  assert.equal(after.head_revision, snapshot.revision);
+  assert.ok(after.head_revision > before.head_revision);
+  assert.ok(JSON.stringify(after).includes(op(1)), 'the saved operation appears in the feed');
+});
+
+test('an apply whose response was lost recovers through a full read and keeps the other writer\'s change', async () => {
+  let lost = true;
+  const {host, wire, call} = await fixture({lose: params => lost && params.name === 'apply_item_change'});
+  const first = await call('read_items');
+  const request = {schemaVersion: 2, operationId: op(1), expectedRevision: first.revision, kind: 'edit', payload: {id: uuid(101), title: 'Mine'}};
+  await call('apply_change', request).then(() => assert.fail('the lost response must surface'), error => assert.equal(error.code, 'outcome_unknown'));
+  lost = false;
+  await host.commitRows([{table: 'items', before: itemRow({id: uuid(100), title: 'Action 0', order: 0}), after: itemRow({id: uuid(100), title: 'Other device', order: 0, revision: 3})}]);
+  const before = wire.length;
+  const replayed = await call('apply_change', request);
+  assert.equal(fullReads(wire.slice(before)), 1);
+  assert.equal(replayed.actions.find(row => row.id === uuid(101)).title, 'Mine');
+  assert.equal(replayed.actions.find(row => row.id === uuid(100)).title, 'Other device');
+});
+
+test('an undo resent after its response was lost shows the latest state, not the replayed receipt\'s', async () => {
+  let lost = false;
+  const {host, wire, call} = await fixture({lose: params => lost && params.name === 'undo_item_change'});
+  let snapshot = await call('read_items');
+  snapshot = await call('apply_change', {schemaVersion: 2, operationId: op(1), expectedRevision: snapshot.revision, kind: 'edit', payload: {id: uuid(101), title: 'Mine'}});
+  const undo = {operationId: op(2), expectedRevision: snapshot.revision, undoOf: op(1)};
+  lost = true;
+  await call('undo_change', undo).then(() => assert.fail('the lost response must surface'), error => assert.equal(error.code, 'outcome_unknown'));
+  lost = false;
+  // Another writer commits after the undo, so the replayed receipt is one revision behind the head.
+  await host.commitRows([{table: 'items', before: itemRow({id: uuid(100), title: 'Action 0', order: 0}), after: itemRow({id: uuid(100), title: 'Other device', order: 0, revision: 4})}]);
+  const before = wire.length;
+  const resent = await call('undo_change', undo);
+  assert.equal(fullReads(wire.slice(before)), 1);
+  assert.equal(resent.revision, snapshot.revision + 2);
+  assert.equal(resent.actions.find(row => row.id === uuid(101)).title, 'Action 1');
+  assert.equal(resent.actions.find(row => row.id === uuid(100)).title, 'Other device');
 });

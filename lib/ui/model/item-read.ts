@@ -19,7 +19,7 @@ const deltasOf = <T extends ItemDelta['table']>(receipt: ItemReceipt, table: T) 
 /**
  * The read after one committed receipt, or null when the receipt is not the very next revision after the read.
  * Revisions are contiguous, so a non-adjacent receipt means the read is stale and must be read again.
- * Thread posts are not part of the read and are ignored.
+ * Comments are not part of the read and are ignored.
  */
 export function applyReceiptToRead(read: ItemRead, receipt: ItemReceipt): ItemRead | null {
   if (receipt.revision !== read.revision + 1) return null;

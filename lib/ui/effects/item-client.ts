@@ -38,6 +38,9 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
   // The request each operation ID was first planned from, with its exact changes, for identical replay.
   const plannedWrites = new Map<string, {request: string; changes: Record<string, unknown>}>();
 
+  /** Undo operation IDs already sent: a resend is a replay whose receipt may be older than the current state. */
+  const sentUndos = new Set<string>();
+
   /** The head and change cursor of the latest Item read, so a history read need not request the head again. */
   let lastHead: {revision: number; change_cursor: string} | null = null;
 
@@ -173,10 +176,14 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
 
   async function write(name: string, input: Record<string, unknown>, now: () => string): Promise<UiSnapshot> {
     if (name === 'undo_change') {
+      const undoId = String(input.operationId);
+      const resent = sentUndos.has(undoId);
+      sentUndos.add(undoId);
       const receipt = await item('undo_item_change', {
         schemaVersion: 2, operation_id: input.operationId, expected_revision: input.expectedRevision, undo_of: input.undoOf,
       }) as ItemReceipt;
-      return afterReceipt(receipt, now);
+      // A replayed receipt says nothing about the state now, so show the latest.
+      return resent ? snapshot(now, receiptResult(receipt)) : afterReceipt(receipt, now);
     }
     const operationId = String(input.operationId);
     const expected = input.expectedRevision;
