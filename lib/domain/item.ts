@@ -341,12 +341,32 @@ export function planItemChanges(snapshot: ItemSnapshot, inputs: readonly unknown
   return changes;
 }
 
+function currentRecord<T>(rows: readonly T[], change: { before: T | null; after: T | null }, key: (row: T) => string) {
+  const ref = change.after ?? change.before;
+  return ref === null ? null : rows.find(row => key(row) === key(ref)) ?? null;
+}
+
+/** The Undo rule: a record still holds the state the original change left. Shared by writes and the feed. */
+function holdsChangedState(snapshot: ItemSnapshot, change: ItemDelta) {
+  switch (change.table) {
+    case 'items': return canonical(currentRecord(snapshot.items, change, keyOf.items)) === canonical(change.after);
+    case 'posts': return canonical(currentRecord(snapshot.posts, change, keyOf.posts)) === canonical(change.after);
+    case 'tags': return canonical(currentRecord(snapshot.tags, change, keyOf.tags)) === canonical(change.after);
+    case 'assignments': return canonical(currentRecord(snapshot.assignments, change, keyOf.assignments)) === canonical(change.after);
+    case 'perspectives': return canonical(currentRecord(snapshot.perspectives, change, keyOf.perspectives)) === canonical(change.after);
+  }
+}
+
+/** Whether a later change to any record in this operation would be lost by Undoing it. Pure. */
+export function itemUndoConflicts(snapshot: ItemSnapshot, original: readonly ItemDelta[]) {
+  return original.some(change => !holdsChangedState(snapshot, change));
+}
+
 function undoRecord<T>(
   rows: readonly T[], change: { before: T | null; after: T | null },
   key: (row: T) => string, restore: (row: T) => T,
 ) {
-  const ref = change.after ?? change.before;
-  const current = ref === null ? null : rows.find(row => key(row) === key(ref)) ?? null;
+  const current = currentRecord(rows, change, key);
   if (canonical(current) !== canonical(change.after)) fail('undo_conflict', 'A later operation changed this record.', 409);
   return { before: current, after: change.before === null ? null : restore(change.before) };
 }

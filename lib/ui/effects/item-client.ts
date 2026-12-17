@@ -1,7 +1,7 @@
 import type {HostPort} from '../ports';
 import type {UiPreview, UiResult, UiSnapshot} from '../model/types';
 import {PREVIEW_ITEM_ID, changeArguments, planItemWrite} from '../model/item-changes';
-import {changeFeedPage, operationStatusResult, previewResult, receiptResult, resolvedOnlyResult, type ChangeFeedPage, type ItemChangesPage, type ItemOperationLookup, type ItemReceipt} from '../model/item-receipts';
+import {changeFeedPage, operationStatusResult, previewResult, receiptResult, resolvedOnlyResult, type ChangeFeedPage, type ItemChangesPage, type ItemFeedReceipt, type ItemOperationLookup, type ItemReceipt} from '../model/item-receipts';
 import {projectItemSnapshot, type Item, type ItemPerspective, type ItemRead, type ItemTagAssignment, type Tag} from '../model/item-projection';
 import {createToolClient} from './tool-client';
 import {decodeChangeCursor, encodeChangeCursor} from '../../domain/cursor-token';
@@ -70,9 +70,9 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
   }
 
   /** Cached per head revision: the retained receipts oldest first, read through the forward-only change cursor. */
-  let history: {head: number; receipts: ItemReceipt[]} | null = null;
+  let history: {head: number; receipts: ItemFeedReceipt[]} | null = null;
 
-  async function readHistory(): Promise<{head: number; receipts: ItemReceipt[]}> {
+  async function readHistory(): Promise<{head: number; receipts: ItemFeedReceipt[]}> {
     const head = lastHead ?? await item('list_items', {limit: 1}) as {revision: number; change_cursor: string};
     if (history?.head === head.revision) return history;
     const scope = decodeChangeCursor(head.change_cursor).scope;
@@ -93,7 +93,7 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
       const middle = Math.floor((low + high) / 2);
       if (await readsFrom(middle)) high = middle; else low = middle + 1;
     }
-    const receipts: ItemReceipt[] = [];
+    const receipts: ItemFeedReceipt[] = [];
     let cursor = encodeChangeCursor(scope, low, through);
     for (;;) {
       const page = await item('get_changes', {cursor, limit: HISTORY_PAGE}) as ItemChangesPage;

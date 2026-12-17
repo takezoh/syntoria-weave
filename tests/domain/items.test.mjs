@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evaluateItemPerspective, planItemChange, planItemUndo } from '../../lib/domain/item.ts';
+import { deferBeyondDueWarnings, evaluateItemPerspective, itemUndoConflicts, planItemChange, planItemUndo } from '../../lib/domain/item.ts';
 import { orderItemsForView } from '../../lib/domain/order.ts';
 
 const ids = Array.from({ length: 9 }, (_, i) => `0000000${i}-0000-4000-8000-000000000000`);
@@ -77,4 +77,24 @@ test('containment controls completion and Defer while explicit membership and Th
   }, context(3)), { code: 'cycle' });
   assert.equal(snapshot.posts[0].text, 'Exact\ncontext');
   assert.equal(snapshot.items[1].status, 'on-hold');
+});
+
+test('a deferral beyond the due time is reported only when Defer lands after a due time that is set', () => {
+  const at = (due, defer) => ({ id: due + ':' + defer, due_at: due, defer_until: defer });
+  const warnings = deferBeyondDueWarnings([
+    at('2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z'),
+    at('2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z'),
+    at('2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+    at(null, '2026-01-03T00:00:00.000Z'),
+    at('2026-01-02T00:00:00.000Z', null),
+  ]);
+  assert.deepEqual(warnings, [{ id: '2026-01-02T00:00:00.000Z:2026-01-03T00:00:00.000Z', due_at: '2026-01-02T00:00:00.000Z' }]);
+});
+
+test('an Undo conflicts when a record it changed no longer holds the state the original save left', () => {
+  const saved = { id: ids[0], type: 'action', title: 'Saved', revision: 1 };
+  const change = [{ table: 'items', before: null, after: saved }];
+  assert.equal(itemUndoConflicts({ ...basis, items: [saved] }, change), false);
+  assert.equal(itemUndoConflicts({ ...basis, items: [{ ...saved, revision: 2 }] }, change), true);
+  assert.equal(itemUndoConflicts({ ...basis, items: [] }, change), true);
 });

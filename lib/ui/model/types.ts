@@ -14,7 +14,8 @@ export interface UiResult {
 /** An Action is an Item of type `action`, with the derived display fields the projection adds. */
 export type UiActionRow=Item&{is_deferred:boolean;view:'normal'|'deferred'|'completed'|'cancelled';defer_reasons:{id:string;title:string;until:string;ancestor:boolean}[];project_path:string|null;tags:{id:string;name:string;path:string|null}[]};
 /** A project is an Item of type `project`: its title, rank in `project_order` and its slash-joined path. */
-export type UiProjectRow=Item&{path:string|null};
+/** A project always carries its rank: the domain writes `project_order` for every project row. */
+export type UiProjectRow=Item&{project_order:number;path:string|null};
 export type UiTagRow=Tag&{path:string|null};
 /** The widget's read: Items partitioned by type, with the Tags, assignments and Views of the same revision. */
 export interface UiSnapshot {revision:number;actions:UiActionRow[];projects:UiProjectRow[];tags:UiTagRow[];assignments:readonly ItemTagAssignment[];perspectives:readonly ItemPerspective[];list_scopes:Record<string,string[]>;result?:UiResult;retrieved_at:string;[key:string]:unknown}

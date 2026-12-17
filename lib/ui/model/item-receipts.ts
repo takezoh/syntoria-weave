@@ -1,14 +1,14 @@
-import type {EntityDelta, Item, ItemPerspective, ItemReceipt, ItemTagAssignment, Tag} from '../../data/types';
+import type {EntityDelta, Item, ItemFeedReceipt, ItemPerspective, ItemReceipt, ItemTagAssignment, Tag} from '../../data/types';
 
-export type {ItemReceipt} from '../../data/types';
+export type {ItemFeedReceipt, ItemReceipt} from '../../data/types';
 import type {UiPreview, UiResult} from './types';
 
 /** Pure mapping from committed Item receipts to the widget's result and change feed. No effects, no clock. */
 export type ItemOperationLookup = Readonly<{status: 'committed'; receipt: ItemReceipt} | {status: 'imported' | 'unknown'}>;
-export type ItemChangesPage = Readonly<{changes: readonly ItemReceipt[]; has_more: boolean; next_cursor: string}>;
+export type ItemChangesPage = Readonly<{changes: readonly ItemFeedReceipt[]; has_more: boolean; next_cursor: string}>;
 
-/** Undo availability the feed shows. The server decides on Undo; a conflict surfaces as its error. */
-export type UndoStatus = 'available' | 'undone' | 'not_undoable';
+/** Undo availability the feed shows. The server decides the conflict and the feed reports it. */
+export type UndoStatus = 'available' | 'undone' | 'not_undoable' | 'conflict';
 
 /** One feed line: a committed receipt with its Item deltas grouped by record kind. */
 export type ChangeFeedItem = Readonly<{
@@ -96,7 +96,7 @@ function feedChanges(receipt: ItemReceipt): ChangeFeedItem['changes'] {
  * it was undone; an undo itself cannot be undone. Everything else is available, and the server refuses the
  * Undo when a later edit conflicts.
  */
-export function changeFeedPage(receipts: readonly ItemReceipt[], head: number, before: number | null, limit: number): ChangeFeedPage {
+export function changeFeedPage(receipts: readonly ItemFeedReceipt[], head: number, before: number | null, limit: number): ChangeFeedPage {
   const newestFirst = [...receipts].sort((a, b) => b.revision - a.revision);
   const undoneBy = new Map<string, string>();
   for (const receipt of receipts) if (receipt.undo_of) undoneBy.set(receipt.undo_of, receipt.operation_id);
@@ -108,7 +108,7 @@ export function changeFeedPage(receipts: readonly ItemReceipt[], head: number, b
     next_before_revision: eligible.length > limit ? shown[shown.length - 1].revision : null,
     changes: shown.map(receipt => {
       const undoneById = undoneBy.get(receipt.operation_id) ?? null;
-      const status: UndoStatus = undoneById !== null ? 'undone' : receipt.undo_of ? 'not_undoable' : 'available';
+      const status: UndoStatus = undoneById !== null ? 'undone' : receipt.undo_of ? 'not_undoable' : receipt.undo_conflict ? 'conflict' : 'available';
       return {
         operation_id: receipt.operation_id,
         revision_before: receipt.revision - 1,

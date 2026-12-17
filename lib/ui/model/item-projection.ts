@@ -39,6 +39,12 @@ export function pathOf(rows: readonly Labelled[], id: string): string | null {
  * The widget's rows, derived from one Item read. Items are the only records: actions and projects are
  * typed partitions of the same Item rows, and only the derived display fields are added here.
  */
+/** Projects always carry a rank; a missing one is a broken Item record, not a value to invent. */
+function projectRank(item: Item): number {
+  if (item.project_order === null) throw new Error('A project record has no rank.');
+  return item.project_order;
+}
+
 export function projectItemSnapshot(read: ItemRead, now: string, result: UiSnapshot['result'] = undefined): UiSnapshot {
   const ordered = orderItemsForView(read.items);
   const byId = new Map(read.items.map(item => [item.id, item]));
@@ -55,7 +61,7 @@ export function projectItemSnapshot(read: ItemRead, now: string, result: UiSnaps
   const projectRows: UiProjectRow[] = [];
   for (const item of ordered) {
     if (item.type === 'project') {
-      projectRows.push({...item, path: pathOf(projects, item.id)});
+      projectRows.push({...item, project_order: projectRank(item), path: pathOf(projects, item.id)});
       continue;
     }
     // A row is deferred when it or one of its ancestors is deferred beyond now.
@@ -67,15 +73,12 @@ export function projectItemSnapshot(read: ItemRead, now: string, result: UiSnaps
     const view = item.status === 'dropped' ? 'cancelled' : item.status === 'completed' ? 'completed' : reasons.length ? 'deferred' : 'normal';
     actions.push({
       ...item,
-      // Item rows keep provenance nested; the Action inspector reads it as created_by and updated_by.
-      created_by: item.provenance.created_by,
-      updated_by: item.provenance.updated_by,
       is_deferred: reasons.length > 0,
       view,
       defer_reasons: reasons,
       project_path: item.project_id ? pathOf(projects, item.project_id) : null,
       tags: (tagsOf.get(item.id) ?? []).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
-    } as UiActionRow);
+    });
   }
   const tags: UiTagRow[] = read.tags.map(tag => ({...tag, path: pathOf(read.tags, tag.id)}));
   return {

@@ -12,8 +12,6 @@ export const PREVIEW_ITEM_ID = '00000000-0000-4000-8000-000000000000';
 
 type Row = Readonly<{id: string; parent_id: string | null}>;
 type ActionRow = Row & Readonly<{project_id: string | null; order: number; parent_id: string | null}>;
-type CatalogRow = Row & Readonly<{order: number; name: string}>;
-type ProjectRow = Row & Readonly<{project_order: number; title: string}>;
 
 function fail(code: string, message: string, status?: number): never {
   throw Object.assign(new Error(message), {code, status});
@@ -52,7 +50,7 @@ function createAction(snapshot: UiSnapshot, payload: Record<string, unknown>, id
   const parent = nullableId(payload, 'parent_id');
   const project = nullableId(payload, 'project_id');
   const tags = Array.isArray(payload.tag_ids) ? payload.tag_ids.map(value => text(value, 'tag_id')) : [];
-  const order = Object.hasOwn(payload, 'order') ? payload.order : nextActionOrder(snapshot.actions as ActionRow[], parent, project);
+  const order = Object.hasOwn(payload, 'order') ? payload.order : nextActionOrder(snapshot.actions, parent, project);
   return [
     {
       kind: 'put_item', id, type: 'action', title, notes: optionalText(payload, 'notes', ''), flagged: payload.flagged === true,
@@ -166,9 +164,9 @@ function itemIds(payload: Record<string, unknown>): string[] {
  * Returns no changes when the command only resolves an existing catalog record.
  */
 export function planItemWrite(kind: string, payload: Record<string, unknown>, snapshot: UiSnapshot, createdId: string): ItemPlan {
-  const actions = snapshot.actions as unknown as ActionRow[];
-  const projects = snapshot.projects as unknown as ProjectRow[];
-  const tags = snapshot.tags as unknown as CatalogRow[];
+  const actions = snapshot.actions;
+  const projects = snapshot.projects;
+  const tags = snapshot.tags;
   switch (kind) {
     case 'add': return {changes: createAction(snapshot, payload, createdId), resolved: {actions: [{id: createdId}]}};
     case 'edit': {

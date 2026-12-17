@@ -7,6 +7,9 @@ import {createFakeItemStore} from './fake-item-store.mjs';
  */
 const at = '2026-10-01T00:00:00.000Z';
 const access = {canWrite: true, actor: {id: 'owner', kind: 'user'}};
+/** A retained receipt stores its request as JSON, as the service does; Undo reads the operation name from it. */
+const FIXTURE_PAYLOAD = JSON.stringify({name: 'apply_item_change'});
+
 const scopes = {changeScope: async () => 'a'.repeat(43), storeScope: async () => 'b'.repeat(43)};
 
 export function itemRow(action, type = 'action') {
@@ -43,7 +46,7 @@ async function seed(state, after = 0, now = at) {
     const head = await fake.store.head();
     await fake.store.commit({
       expected: head,
-      stored: {payload: 'fixture', receipt: {
+      stored: {payload: FIXTURE_PAYLOAD, receipt: {
         operation_id: '00000000-0000-4000-8000-' + String(revision).padStart(12, '0'), revision, actor: access.actor,
         committed_at: at, undo_of: null, changes,
       }},
@@ -81,7 +84,7 @@ export async function createItemWidgetHost(state, {creationTimestamp = '2026-10-
       const head = await current.fake.store.head();
       await current.fake.store.commit({
         expected: head,
-        stored: {payload: 'fixture', receipt: {
+        stored: {payload: FIXTURE_PAYLOAD, receipt: {
           operation_id: '00000000-0000-4000-8000-' + String(head.revision + 1).padStart(12, '0'),
           revision: head.revision + 1, actor: access.actor, committed_at: at, undo_of: null, changes,
         }},

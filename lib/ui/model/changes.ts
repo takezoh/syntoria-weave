@@ -85,6 +85,7 @@ function undoState(item:ChangeFeedItem,pending:string|null,blocked:boolean) {
  if(pending===item.operation_id)return {available:false,pending:true,reason:'Undoing…'};
  if(status==='available')return {available:!blocked,pending:false,reason:blocked?'Finish the pending save before undoing.':''};
  if(status==='undone')return {available:false,pending:false,reason:'Already undone.'};
+ if(status==='conflict')return {available:false,pending:false,reason:'Can’t undo: a later change to the same item would be lost.'};
  return {available:false,pending:false,reason:item.undo_of?'This save was itself an Undo.':'This save can’t be undone.'};
 }
 
@@ -121,5 +122,5 @@ export function changeNames(snapshot:{actions:readonly {id:string;title:string}[
 export function validRecentChangePage(value:unknown):value is {head_revision:number;next_before_revision:number|null;changes:ChangeFeedItem[]} {
  const page=value as {head_revision?:unknown;next_before_revision?:unknown;changes?:unknown}|null;
  if(!page||!Number.isSafeInteger(page.head_revision)||!(page.next_before_revision===null||Number.isSafeInteger(page.next_before_revision))||!Array.isArray(page.changes))return false;
- return page.changes.every(item=>{const row=item as Partial<ChangeFeedItem>|null;return Boolean(row&&typeof row.operation_id==='string'&&Number.isSafeInteger(row.revision_after)&&typeof row.committed_at==='string'&&row.changes&&['actions','projects','tags','perspectives','assignments'].every(key=>Array.isArray((row.changes as Record<string,unknown>)[key]))&&row.undo&&['available','undone','not_undoable'].includes(row.undo.status));});
+ return page.changes.every(item=>{const row=item as Partial<ChangeFeedItem>|null;return Boolean(row&&typeof row.operation_id==='string'&&Number.isSafeInteger(row.revision_after)&&typeof row.committed_at==='string'&&row.changes&&['actions','projects','tags','perspectives','assignments'].every(key=>Array.isArray((row.changes as Record<string,unknown>)[key]))&&row.undo&&['available','undone','not_undoable','conflict'].includes(row.undo.status));});
 }

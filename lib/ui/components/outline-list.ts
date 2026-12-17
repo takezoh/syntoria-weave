@@ -1,8 +1,9 @@
-import type {UiActionRecord,ProjectedActionRow,projectCatalogRow} from '../model/ui-projections';
+import type {ProjectedActionRow,projectCatalogRow} from '../model/ui-projections';
+import type {UiActionRow} from '../model/types';
 import type {DeepReadonly} from '../model/types';
 import type {OutlineEntry as ModelOutlineEntry} from '../model/catalog-tree';
 
-export type ActionRecord=DeepReadonly<Pick<UiActionRecord,'id'|'title'|'status'|'parent_id'|'flagged'>>;
+export type ActionRecord=DeepReadonly<Pick<UiActionRow,'id'|'title'|'status'|'parent_id'|'flagged'>>;
 export type ActionOutlineEntry=Extract<ModelOutlineEntry<ActionRecord>,{kind:'action'}>;
 export type CatalogOutlineEntry=Exclude<ModelOutlineEntry<ActionRecord>,{kind:'action'}>;
 export type OutlineEntry=ModelOutlineEntry<ActionRecord>;

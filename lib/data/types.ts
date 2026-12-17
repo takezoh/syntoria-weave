@@ -300,6 +300,9 @@ export type ItemDelta =
   | (EntityDelta<Tag> & { readonly table: 'tags' })
   | (EntityDelta<ItemTagAssignment> & { readonly table: 'assignments' })
   | (EntityDelta<ItemPerspective> & { readonly table: 'perspectives' });
+/** A retained receipt as the change feed returns it, with whether a later change would make its Undo lose data. */
+export type ItemFeedReceipt = ItemReceipt & Readonly<{undo_conflict: boolean}>;
+
 export type ItemReceipt = Readonly<{
   operation_id: string;
   revision: number;

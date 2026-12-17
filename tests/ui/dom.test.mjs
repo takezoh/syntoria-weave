@@ -426,6 +426,23 @@ test('Changes restores the retained Item receipts newest first and reads them wi
  assert.equal(f.requests.filter(r=>r.name==='apply_item_change').length,0);
  assert(f.requests.some(r=>r.name==='get_changes'),'history is read through get_changes');
 });
+test('Changes shows Undo only for a save no later change conflicts with, and that button sends the exact undo',async t=>{
+ const f=createFixture();t.after(()=>f.dom.window.close());await settle();
+ const host=await f.hostReady,row=itemRow(f.action,'action');
+ const seeded='00000000-0000-4000-8000-000000000001',later='00000000-0000-4000-8000-000000000002';
+ const d=f.dom.window.document;
+ d.querySelector('[data-view="changes"]').click();await settle();
+ await host.commitRows([{table:'items',before:row,after:{...row,title:'Later correction',revision:2,updated_at:'2026-10-02T04:00:00.000Z'}}]);
+ d.getElementById('refresh').click();await settle();
+ const card=id=>d.querySelector(`#changesView .change-card[data-operation-id="${id}"]`);
+ assert.equal(card(seeded).querySelector('[data-undo]'),null,'a save a later change conflicts with offers no Undo');
+ assert.match(card(seeded).textContent,/Can’t undo: a later change to the same item would be lost\./);
+ assert.notEqual(card(later).querySelector(`[data-undo="${later}"]`),null,'the latest save offers Undo');
+ card(later).querySelector(`[data-undo="${later}"]`).click();await settle();
+ const undo=f.requests.filter(r=>r.name==='undo_item_change');
+ assert.equal(undo.length,1);assert.equal(undo[0].args.undo_of,later);assert.equal(undo[0].args.schemaVersion,2);assert.equal(undo[0].args.expected_revision,2);
+ assert.equal((await f.readItems()).find(item=>item.id===f.action.id).title,f.action.title,'the Undo restores the record the later save changed');
+});
 test('Action details name status choices by accessible label only, set Hide until with a quick date and show who added and changed it',async t=>{
  const f=createFixture(widgetHtml,{prepareState:(state,action)=>{action.created_by={id:'client-1',kind:'client'};action.updated_by={id:'owner',kind:'user'};}});t.after(()=>f.dom.window.close());await settle();
  selectFirst(f);await settle();const d=f.dom.window.document;
