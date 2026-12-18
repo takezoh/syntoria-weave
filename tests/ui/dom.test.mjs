@@ -188,7 +188,7 @@ test('saved dropped parent survives unrelated title save without detach or reord
 test('unchanged list rows and focusable controls keep their DOM identity through a saving-only Notes update',async t=>{const f=createFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;selectFirst(f);editText(f);const row=d.querySelector('.action-row'),controls=[...row.querySelectorAll('button')];d.getElementById('editNotes').value='exact notes only';d.getElementById('editNotes').dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));d.getElementById('editNotes').dispatchEvent(new f.dom.window.Event('blur'));await settle();assert.equal(d.querySelector('.action-row'),row);assert.deepEqual([...row.querySelectorAll('button')],controls);assert.equal((await itemOf(f,f.action.id)).notes,'exact notes only');});
 test('control rendering avoids same-value disabled writes and preserves busy and completed states',async t=>{
  const f=createFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document,w=f.dom.window,complete=d.querySelector('.complete'),records=[],observer=new w.MutationObserver(changes=>records.push(...changes));assert.equal(complete.disabled,false,'an active action starts enabled');observer.observe(d.getElementById('actions'),{subtree:true,attributes:true,attributeFilter:['disabled']});
- f.setLost(true);complete.click();await settle();assert.equal(complete.disabled,true);assert.equal(records.filter(record=>record.target.classList.contains('complete')).length,1,`a real busy transition should write disabled once; disabled=${complete.disabled}; connected=${complete.isConnected}; records=${records.map(record=>record.target.className+':'+record.attributeName+':'+record.target.disabled+':'+record.target.isConnected)}; request=${f.requests.map(request=>request.name+':'+(request.args?.kind||''))}`);
+ f.setLost(true);complete.click();await settle();assert.equal(complete.disabled,false,'a save in progress leaves completion enabled so it can be queued');for(const fn of [...f.timers.values()])fn();await settle();assert.equal(complete.disabled,true,'an unknown outcome blocks completion');assert.equal(records.filter(record=>record.target.classList.contains('complete')).length,1,`a real blocked transition should write disabled once; disabled=${complete.disabled}; connected=${complete.isConnected}; records=${records.map(record=>record.target.className+':'+record.attributeName+':'+record.target.disabled+':'+record.target.isConnected)}; request=${f.requests.map(request=>request.name+':'+(request.args?.kind||''))}`);
  records.length=0;d.getElementById('refresh').click();await settle();await settle();assert.equal(records.length,0,'an unchanged busy render must not rewrite disabled');observer.disconnect();
  const completed=createFixture();t.after(()=>completed.dom.window.close());await settle();const cd=completed.dom.window.document;completed.action.status='completed';cd.querySelector('[data-view="history"]').click();cd.getElementById('refresh').click();await settle();const completedControl=cd.querySelector('.complete');assert.equal(completedControl.getAttribute('aria-checked'),'true');assert.equal(completedControl.disabled,true,'a completed action remains disabled after renderControls');
 });
@@ -664,4 +664,70 @@ test('unchanged read feedback does not repeat live announcements on draft public
  const f=createFixture();t.after(()=>f.dom.window.close());await settle();selectFirst(f);editText(f);const d=f.dom.window.document,w=f.dom.window,live=d.getElementById('refreshStatus');const records=[];const observer=new w.MutationObserver(items=>records.push(...items));observer.observe(live,{childList:true,characterData:true,subtree:true});
  const notes=d.getElementById('editNotes');notes.value='One';notes.dispatchEvent(new w.Event('input',{bubbles:true}));notes.value='Two';notes.dispatchEvent(new w.Event('input',{bubbles:true}));await settle();assert.equal(records.length,0);observer.disconnect();
  notes.dispatchEvent(new w.Event('blur'));await settle();for(const id of ['undo','dismissNotice']){assert.equal(d.getElementById(id).textContent,'');assert(d.getElementById(id).getAttribute('aria-label'));assert(d.getElementById(id).title);}
+});
+test('completing another action while a completion is saving queues it instead of dropping it',async t=>{
+ const second={id:'4f1c2c3a-5b6d-4e7f-8a9b-0c1d2e3f4a5b',title:'次の行動'};
+ const f=createFixture(widgetHtml,{prepareState(state,action){state.actions.push({...action,...second,order:1});}});t.after(()=>f.dom.window.close());await settle();
+ const d=f.dom.window.document,host=await f.hostReady,invoke=host.invoke.bind(host);let release;const gate=new Promise(resolve=>{release=resolve;});let held=false;
+ host.invoke=async(name,args)=>{if(name==='apply_item_change'&&!held){held=true;await gate;}return invoke(name,args);};
+ const button=id=>d.querySelector(`.action-row[data-action-id="${id}"] .complete`);
+ button(f.action.id).click();await settle();
+ assert.equal(held,true,'the first save is in flight');assert.equal(button(second.id).disabled,false,'a save in progress does not disable completing another action');
+ button(second.id).click();await settle();release();for(let turn=0;turn<20;turn++)await settle();
+ assert.deepEqual((await f.readItems()).map(item=>item.status),['completed','completed'],'both completions are saved in order');
+ assert.equal(d.querySelectorAll('.action-row').length,0,'neither completed action stays in the list');
+});
+const second={id:'4f1c2c3a-5b6d-4e7f-8a9b-0c1d2e3f4a5b',title:'次の行動'};
+const withSecond=(options={})=>createFixture(widgetHtml,{...options,prepareState(state,action){state.actions.push({...action,...second,order:1});}});
+/** The first apply waits on a gate, so later input arrives while a save is in progress. */
+async function gateFirstApply(f){const host=await f.hostReady,invoke=host.invoke.bind(host);let release;const gate=new Promise(resolve=>{release=resolve;});let held=false;host.invoke=async(name,args)=>{if(name==='apply_item_change'&&!held){held=true;await gate;}return invoke(name,args);};return {release:()=>release(),isHeld:()=>held};}
+test('a swipe to finish another action during a save is queued and saved after it',async t=>{
+ const f=withSecond({matchMedia:mobileMatchMedia});t.after(()=>f.dom.window.close());await settle();
+ const d=f.dom.window.document,w=f.dom.window,gate=await gateFirstApply(f);
+ d.querySelector(`.action-row[data-action-id="${f.action.id}"] .complete`).click();await settle();assert.equal(gate.isHeld(),true,'the first save is in flight');
+ const row=d.querySelector(`.action-row[data-action-id="${second.id}"]`),select=row.querySelector('.action-select');row.getBoundingClientRect=()=>({left:0,right:300,top:100,bottom:160,width:300,height:60});
+ touchAt(w,select,'touchstart',20);touchAt(w,w,'touchmove',120);assert.equal(row.dataset.swipe,'done','a save in progress still offers the finish swipe');touchAt(w,w,'touchend',120);select.click();await settle();
+ gate.release();for(let turn=0;turn<20;turn++)await settle();
+ assert.deepEqual((await f.readItems()).map(item=>item.status),['completed','completed']);assert.equal(d.querySelectorAll('.action-row').length,0);
+});
+test('a completed action created in this session leaves the list, also after Refresh and with other saves in flight',async t=>{
+ const f=createFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
+ d.getElementById('addAction').click();await settle();await fillCreation(f,'editTitle','新しい行動');await settle();
+ const created=(await f.readItems()).find(item=>item.id!==f.action.id);assert.ok(created,'the action is created');
+ const row=()=>d.querySelector(`.action-row[data-action-id="${created.id}"]`);
+ assert.notEqual(row(),null,'a new action is shown');
+ row().querySelector('.complete').click();for(let turn=0;turn<10;turn++)await settle();
+ assert.equal((await itemOf(f,created.id)).status,'completed');assert.equal(row(),null,'a completed new action leaves the Inbox');
+ d.getElementById('refresh').click();await settle();await settle();assert.equal(row(),null,'it stays gone after Refresh');
+});
+test('completing the same action twice during a save sends one write and Undo restores it',async t=>{
+ const f=createFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document,gate=await gateFirstApply(f);
+ const button=()=>d.querySelector(`.action-row[data-action-id="${f.action.id}"] .complete`);
+ button().click();await settle();button()?.click();await settle();gate.release();for(let turn=0;turn<20;turn++)await settle();
+ const writes=f.requests.filter(r=>r.name==='apply_item_change');assert.equal(writes.length,1,'the repeated completion is not sent again');
+ assert.equal((await itemOf(f,f.action.id)).status,'completed');
+ const operation=writes[0].args.operation_id;d.querySelector('[data-view="changes"]').click();await settle();
+ d.querySelector(`#changesView [data-undo="${operation}"]`).click();for(let turn=0;turn<10;turn++)await settle();
+ assert.equal((await itemOf(f,f.action.id)).status,'active','Undo of the one completion reopens the action');
+});
+test('completing another action twice while a different save is in flight queues one write for it',async t=>{
+ const f=withSecond();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document,gate=await gateFirstApply(f);
+ const button=id=>d.querySelector(`.action-row[data-action-id="${id}"] .complete`);
+ button(f.action.id).click();await settle();assert.equal(gate.isHeld(),true);
+ button(second.id).click();await settle();button(second.id)?.click();await settle();
+ gate.release();for(let turn=0;turn<20;turn++)await settle();
+ const writes=f.requests.filter(r=>r.name==='apply_item_change');
+ assert.deepEqual(writes.map(r=>changeOf(r).id).sort(),[f.action.id,second.id].sort(),'each action is completed by exactly one write');
+ assert.deepEqual((await f.readItems()).map(item=>item.status),['completed','completed']);
+});
+test('an action completed again after its completion was undone is saved again',async t=>{
+ const f=createFixture();t.after(()=>f.dom.window.close());await settle();const d=f.dom.window.document;
+ const button=()=>d.querySelector(`.action-row[data-action-id="${f.action.id}"] .complete`);
+ button().click();for(let turn=0;turn<10;turn++)await settle();assert.equal((await itemOf(f,f.action.id)).status,'completed');
+ const first=f.requests.filter(r=>r.name==='apply_item_change')[0].args.operation_id;
+ d.querySelector('[data-view="changes"]').click();await settle();d.querySelector(`#changesView [data-undo="${first}"]`).click();for(let turn=0;turn<10;turn++)await settle();
+ assert.equal((await itemOf(f,f.action.id)).status,'active');
+ d.querySelector('[data-view="inbox"]').click();await settle();button().click();for(let turn=0;turn<10;turn++)await settle();
+ assert.equal(f.requests.filter(r=>r.name==='apply_item_change').length,2,'the second completion is sent, not dropped as a repeat');
+ assert.equal((await itemOf(f,f.action.id)).status,'completed');
 });

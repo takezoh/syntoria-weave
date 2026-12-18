@@ -29,9 +29,9 @@ test('unknown operation retains independent exact wire arguments and success pre
  const state={unknown:null,lastOperation:'previous'};assert.deepEqual(operationUnknown(state,request),{unknown:request,lastOperation:'previous'});assert.equal(state.unknown,null);
  assert.deepEqual(operationSucceeded(operationUnknown(state,request),undefined),state);
 });
-import {mutationBlocked,hasUnsavedChanges} from '../../lib/ui/model/controls.ts';
+import {mutationBlocked,completionBlocked,hasUnsavedChanges} from '../../lib/ui/model/controls.ts';
 test('control decisions distinguish read-only history from outstanding mutation and unsaved input',()=>{
- assert.equal(mutationBlocked(false,null),false);assert.equal(mutationBlocked(true,null),true);assert.equal(mutationBlocked(false,{name:'add'}),true);
+ assert.equal(mutationBlocked(false,null),false);assert.equal(mutationBlocked(true,null),true);assert.equal(mutationBlocked(false,{name:'add'}),true);assert.equal(completionBlocked(null,false),false,'a save in progress does not block queued completion');assert.equal(completionBlocked({name:'add'},false),true);assert.equal(completionBlocked(null,true),true);
  assert.equal(hasUnsavedChanges(null,{},''),false);assert.equal(hasUnsavedChanges(null,{a:{dirty:true}},''),true);assert.equal(hasUnsavedChanges(null,{},'title'),true);
 });
 

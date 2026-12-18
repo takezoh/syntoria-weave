@@ -10,7 +10,7 @@ import {createAutosaveModel} from './model/autosave';
 import {createRichTextModel} from './model/rich-text';
 import {createUiController} from './application/controller';
 import {createDiscardingEffects} from './effects/verification';
-import {mutationBlocked,hasUnsavedChanges,editorSelection} from './model/controls';
+import {mutationBlocked,completionBlocked,hasUnsavedChanges,editorSelection} from './model/controls';
 import {retainRequest,operationSucceeded,createdActionId} from './model/operations';
 import {visibleActions,scopeTitle,reviewChangeSummary,errorMessage,warningMessage,actionDepth,displayTitle} from './model/presentation';
 import {mergeHostContext,formatTimestamp} from './model/display';
@@ -48,7 +48,7 @@ const model={
  catalogTree,catalogDrafts:createCatalogDraftModel(),dateInput:createDateInputModel(),outline:createOutlineModel(navigation,catalogTree),
  movement:createMovementModel(),autosave:createAutosaveModel(),richText:createRichTextModel(),createdActionId,displayTitle,formatTimestamp,navigation,
  errorMessage,warningMessage,actionDepth,reviewChangeSummary,iconSvg,visibleActions,scopeTitle,mergeHostContext,
- editorSelection,acknowledgeDraft,draftPayload,mutationBlocked,hasUnsavedChanges,operationSucceeded,retainRequest,
+ editorSelection,acknowledgeDraft,draftPayload,mutationBlocked,completionBlocked,hasUnsavedChanges,operationSucceeded,retainRequest,
  editDraft,discardDraft,mergeDrafts,
 };
 const diagnosticCounters:UiDiagnosticCounter[]=['list.render','movement.fingerprint','movement.intent','movement.relevant','movement.target-groups'];
