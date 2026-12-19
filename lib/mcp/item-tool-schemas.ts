@@ -134,7 +134,7 @@ export const results = {
   perspectives: objectSchema({ perspectives: array(perspective) }),
   view: objectSchema({ items: array(viewItem), revision: count, evaluated_at: timestamp, perspective },
     ['items', 'revision', 'evaluated_at']),
-  feed: objectSchema({ changes: array(receipt), has_more: boolean, through_revision: count, next_cursor: text }),
+  feed: objectSchema({ changes: array(receipt), oldest_revision: nullable(count), has_more: boolean, through_revision: count, next_cursor: text }),
   operation: variant(
     objectSchema({ status: kind('committed'), receipt }),
     objectSchema({ status: enumeration('imported', 'unknown') }),
