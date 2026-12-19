@@ -138,7 +138,7 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   await run('sql', backup, sql);
   const staged = new DatabaseSync(':memory:');
   t.after(() => staged.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql'])
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql', '0009_perspective_view.sql'])
     staged.exec(await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   staged.exec('BEGIN');
   staged.exec(await readFile(sql, 'utf8'));
@@ -211,6 +211,7 @@ test('D1 upgrade reduces the old operation archive to independent IDs and preser
   database.exec(migration('0006_imported_operation_ids.sql'));
   database.exec(migration('0007_cutover_fence_generation.sql'));
   database.exec(migration('0008_comments.sql'));
+  database.exec(migration('0009_perspective_view.sql'));
   assert.deepEqual(database.prepare('SELECT operation_id FROM imported_operation_ids').all().map(row => row.operation_id), [project]);
   assert.deepEqual(database.prepare('SELECT source_key FROM legacy_records').all().map(row => row.source_key), ['current']);
   assert.equal(database.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE '%legacy_undo%'").get().n, 0);
@@ -237,7 +238,7 @@ test('large bound transfers use separate batches and never authorize a failed st
   function fresh() {
     const database = new DatabaseSync(':memory:');
     t.after(() => database.close());
-    for (const name of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql'])
+    for (const name of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql', '0009_perspective_view.sql'])
       database.exec(readFileSync(new URL('../../db/d1/migrations/' + name, import.meta.url), 'utf8'));
     return database;
   }

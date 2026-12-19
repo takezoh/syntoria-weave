@@ -32,7 +32,7 @@ const targetTables = {
   comments: ['user_id', 'item_id', 'id', 'created_at', 'revision', 'body'],
   tags: ['user_id', 'id', 'parent_id', 'title_key', 'revision', 'body'],
   tag_assignments: ['user_id', 'item_id', 'tag_id', 'revision'],
-  perspectives: ['user_id', 'id', 'revision', 'body'],
+  perspectives: ['user_id', 'id', 'revision', 'body', 'view'],
   operation_receipts: ['user_id', 'operation_id', 'revision', 'canonical_payload', 'actor_id', 'actor_kind', 'committed_at', 'undo_of', 'delta'],
   item_outbox: ['user_id', 'revision', 'epoch', 'enqueued_at'],
   item_versions: ['user_id', 'entity', 'entity_key', 'revision'],
@@ -211,7 +211,7 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
   });
   for (const row of snapshot.assignments) tables.tag_assignments.push({ user_id: user, ...row });
   for (const view of snapshot.perspectives) tables.perspectives.push({
-    user_id: user, id: view.definition.id, revision: view.definition.revision, body: canonical(view),
+    user_id: user, id: view.definition.id, revision: view.definition.revision, body: canonical(view), view: view.view ?? null,
   });
   const legacy = {
     revision: head, actions: snapshot.items.filter(item => item.type === 'action'),
@@ -238,7 +238,7 @@ async function createEmptyDatabase(path) {
   await file.close();
   const database = new DatabaseSync(path);
   try {
-    for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql'])
+    for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql', '0009_perspective_view.sql'])
       database.exec(await readFile(new URL('../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
     return database;
   } catch (error) {

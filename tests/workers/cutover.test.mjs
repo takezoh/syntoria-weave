@@ -124,7 +124,7 @@ test('a same-snapshot v10 and operational inventory detects missing and unresolv
 
   const candidate = new DatabaseSync(':memory:');
   t.after(() => candidate.close());
-  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql']) {
+  for (const migration of ['0001_items.sql', '0002_event_delivery.sql', '0003_migration_safety.sql', '0004_imported_operation_reservations.sql', '0005_item_only_legacy_archive.sql', '0006_imported_operation_ids.sql', '0007_cutover_fence_generation.sql', '0008_comments.sql', '0009_perspective_view.sql']) {
     candidate.exec(await readFile(new URL('../../db/d1/migrations/' + migration, import.meta.url), 'utf8'));
   }
   writeTables(candidate, stage.tables);

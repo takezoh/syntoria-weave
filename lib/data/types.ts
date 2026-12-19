@@ -285,7 +285,8 @@ export type ItemComment = Readonly<{
   revision: number;
 }>;
 export type ItemTagAssignment = Readonly<{ item_id: string; tag_id: string; revision: number }>;
-export type ItemPerspective = Readonly<{ definition: Perspective; type: ItemType | null }>;
+export type ItemPerspectiveView = 'list' | 'timeline';
+export type ItemPerspective = Readonly<{ definition: Perspective; type: ItemType | null; view?: 'timeline' }>;
 export type ItemSnapshot = Readonly<{
   items: readonly Item[];
   comments: readonly ItemComment[];

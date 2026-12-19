@@ -60,12 +60,29 @@ function snapshotBodies<T>(rows: readonly unknown[]): T[] {
   return bodies<T>(rows);
 }
 
-function boundedBodies(session: D1DatabaseSession, table: 'items' | 'comments' | 'tags' | 'perspectives',
+function boundedBodies(session: D1DatabaseSession, table: 'items' | 'comments' | 'tags',
   user: string, commentItems: readonly string[] = []) {
   const where = table === 'comments' ? 'user_id=? AND item_id IN (SELECT value FROM json_each(?))' : 'user_id=?';
   return session.prepare(`SELECT CASE WHEN SUM(length(CAST(body AS BLOB))) OVER () <= ? THEN body END AS body
     FROM (SELECT id,body FROM ${table} WHERE ${where} ORDER BY id LIMIT ?) ORDER BY id`)
     .bind(MAX_ITEM_COLLECTION_BYTES, user, ...(table === 'comments' ? [JSON.stringify(commentItems)] : []), MAX_ITEM_ROWS + 1);
+}
+
+function boundedPerspectiveRows(session: D1DatabaseSession, user: string) {
+  return session.prepare(`SELECT CASE WHEN SUM(length(CAST(body AS BLOB))) OVER () <= ? THEN body END AS body, view
+    FROM (SELECT id,body,view FROM perspectives WHERE user_id=? ORDER BY id LIMIT ?) ORDER BY id`)
+    .bind(MAX_ITEM_COLLECTION_BYTES, user, MAX_ITEM_ROWS + 1);
+}
+
+function perspectiveBodies(rows: readonly unknown[]): ItemPerspective[] {
+  if (rows.length > MAX_ITEM_ROWS || (rows as readonly { body: string | null }[]).some(row => row.body === null))
+    return fail('state_too_large', 'Stored Item rows exceed the supported graph budget.', 503);
+  return (rows as readonly { body: string; view: string | null }[]).map(row => {
+    if (row.view !== null && row.view !== 'timeline') fail('invalid_state', 'Stored Perspective view is invalid.');
+    const parsed = JSON.parse(row.body) as Record<string, unknown>;
+    delete parsed.view;
+    return (row.view === 'timeline' ? { ...parsed, view: 'timeline' } : parsed) as unknown as ItemPerspective;
+  });
 }
 
 function itemStatement(db: D1DatabaseSession, user: string, change: ItemDelta): D1PreparedStatement {
@@ -104,9 +121,10 @@ function itemStatement(db: D1DatabaseSession, user: string, change: ItemDelta): 
   }
   const row = change.after;
   if (!row) return db.prepare('DELETE FROM perspectives WHERE user_id=? AND id=?').bind(user, change.before!.definition.id);
-  return db.prepare(`INSERT INTO perspectives (user_id,id,revision,body) VALUES (?,?,?,?)
-    ON CONFLICT(user_id,id) DO UPDATE SET revision=excluded.revision, body=excluded.body`)
-    .bind(user, row.definition.id, row.definition.revision, JSON.stringify(row));
+  const { view, ...body } = row as ItemPerspective & { view?: 'timeline' };
+  return db.prepare(`INSERT INTO perspectives (user_id,id,revision,body,view) VALUES (?,?,?,?,?)
+    ON CONFLICT(user_id,id) DO UPDATE SET revision=excluded.revision, body=excluded.body, view=excluded.view`)
+    .bind(user, row.definition.id, row.definition.revision, JSON.stringify(body), view ?? null);
 }
 
 export function bindItemStore(db: D1Database, user: string, credential: ItemCredential, expires: number): ItemStore {
@@ -118,7 +136,7 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
       COALESCE(f.generation,0) AS fence_generation
     FROM item_head h LEFT JOIN migration_fences f USING (user_id,epoch) WHERE h.user_id=?`).bind(user);
   const perspectiveStatement = (session: D1DatabaseSession) =>
-    boundedBodies(session, 'perspectives', user);
+    boundedPerspectiveRows(session, user);
   const assignmentStatement = (session: D1DatabaseSession) =>
     session.prepare('SELECT item_id, tag_id, revision FROM tag_assignments WHERE user_id=? ORDER BY item_id, tag_id LIMIT ?')
       .bind(user, MAX_ITEM_ROWS + 1);
@@ -183,7 +201,7 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
     async perspectives() {
       const session = primary();
       const [rows] = await scopedRead(session, [perspectiveStatement(session)]);
-      return snapshotBodies<ItemPerspective>(rows);
+      return perspectiveBodies(rows);
     },
     async tags() {
       const session = primary();
@@ -213,7 +231,7 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
           comments: snapshotBodies<ItemComment>(comments),
           tags: snapshotBodies<Tag>(tags),
           assignments: checkedAssignments(assignments),
-          perspectives: snapshotBodies<ItemPerspective>(perspectives),
+          perspectives: perspectiveBodies(perspectives),
         },
         targetVersions: versions.map(row => row.entity + ':' + row.entity_key),
         alreadyUndone: undone.length > 0,
