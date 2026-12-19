@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import {JSDOM} from 'jsdom';
 import {createItemToolClient} from '../../lib/ui/effects/item-client.ts';
+import {decodeChangeCursor} from '../../lib/domain/cursor-token.ts';
 import {createItemWidgetHost, itemRow} from '../helpers/item-widget-host.mjs';
 
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -15,7 +16,7 @@ const NOW = '2026-10-03T00:00:00.000Z';
  * the relay's fetch is answered the way the Worker answers /api/items, `{error:{code,message}}` on failure.
  * Only this relay turns a failed call's body into the error code the client branches on.
  */
-async function relayedClient(state) {
+async function relayedClient(state, {intercept = null} = {}) {
   const host = await createItemWidgetHost(state);
   const dom = new JSDOM('<header id="access"><span id="message"></span><button id="login"></button><button id="retry"></button><button id="logout"></button></header><iframe id="workspace"></iframe>', {url: 'https://app.example.com', runScripts: 'outside-only'});
   const {window} = dom;
@@ -27,8 +28,10 @@ async function relayedClient(state) {
     if (url === 'https://app.example.com/api/session') return {ok: true, status: 200, json: async () => ({store_scope: 'same-owner', csrf_token: 'access-csrf'})};
     if (url === 'https://app.example.com/api/items') {
       const body = JSON.parse(options.body);
-      const result = await host.invoke(body.name, body.arguments);
-      calls.push({name: body.name, failure: result.isError ? result.structuredContent.error : null});
+      const next = () => host.invoke(body.name, body.arguments);
+      let result = intercept ? await intercept({name: body.name, arguments: body.arguments}, next) : null;
+      if (!result) result = await next();
+      calls.push({name: body.name, arguments: body.arguments, failure: result.isError ? result.structuredContent.error : null});
       return result.isError
         ? {ok: false, status: 409, json: async () => ({error: result.structuredContent.error})}
         : {ok: true, status: 200, json: async () => result.structuredContent};
@@ -74,8 +77,41 @@ test('the change history is read through the relay when retained history does no
     } while (before !== null);
     assert.equal(head, 2687);
     assert.deepEqual(revisions, Array.from({length: 69}, (_, index) => 2687 - index), 'every retained receipt is listed, newest first');
-    // The search for the oldest retained revision must have met the Worker's stale-cursor failure and carried on.
-    assert.ok(calls.some(entry => entry.name === 'get_changes' && entry.failure?.code === 'cursor_reset_required'));
+    assert.equal(calls.some(entry => entry.name === 'get_changes' && entry.failure !== null), false,
+      'history starts from the reported retained revision without failed probes');
+    assert.deepEqual(calls.filter(entry => entry.name === 'get_changes')
+      .map(entry => decodeChangeCursor(entry.arguments.cursor).position), [2687, 2618, 2638, 2658, 2678]);
+  } finally { close(); }
+});
+
+test('a cursor reset carries the retained start through the relay and retries once without rereading the head', async () => {
+  let failNext = false;
+  const actions = [{id: uuid(1), title: 'Item', order: 0, status: 'active', parent_id: null, project_id: null}];
+  const {call, host, calls, close} = await relayedClient({revision: 1, actions}, {
+    intercept: async request => {
+      if (failNext && request.name === 'get_changes' && decodeChangeCursor(request.arguments.cursor).position === 0) {
+        failNext = false;
+        return {isError: true, structuredContent: {error: {
+          code: 'cursor_reset_required', message: 'Read a new snapshot.', oldest_revision: 2,
+        }}};
+      }
+      return null;
+    },
+  });
+  try {
+    await call('read_items');
+    assert.deepEqual((await call('list_recent_changes', {limit: 20})).changes.map(change => change.revision_after), [1]);
+    await host.commitRows([{table: 'items', before: null, after: itemRow({id: uuid(2), title: 'Later', order: 1, status: 'active', parent_id: null, project_id: null, revision: 2})}]);
+    await call('read_items');
+    calls.length = 0;
+    failNext = true;
+    const page = await call('list_recent_changes', {limit: 20});
+    assert.equal(page.head_revision, 2);
+    assert.deepEqual(page.changes.map(change => change.revision_after), [2]);
+    assert.deepEqual(calls.map(entry => entry.name), ['get_changes', 'get_changes']);
+    assert.equal(calls[0].failure?.code, 'cursor_reset_required');
+    assert.equal(calls[0].failure?.oldest_revision, 2);
+    assert.equal(decodeChangeCursor(calls[1].arguments.cursor).position, 1);
   } finally { close(); }
 });
 

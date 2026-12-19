@@ -17,6 +17,8 @@ export type ItemHistory = Readonly<{
   head: ItemHead;
   oldest: number | null;
   changes: readonly ItemReceipt[];
+  /** Latest changed record keys grouped by the revision that last changed them, for Undo-conflict checks. */
+  targetVersions: ReadonlyMap<number, readonly string[]>;
 }>;
 export type ItemCommit = Readonly<{ expected: ItemHead; stored: StoredItemReceipt }>;
 

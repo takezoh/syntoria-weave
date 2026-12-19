@@ -132,6 +132,10 @@ test('the relay passes the Worker\'s structured failure code to the workspace so
   const relay=async response=>{failure=response;const request={jsonrpc:'2.0',id:++id,method:'tools/call',params:{name:'get_changes',arguments:{}}};window.dispatchEvent(new window.MessageEvent('message',{source:mounted,origin:window.location.origin,data:request}));await settle();return posted.at(-1);};
   assert.deepEqual(await relay({ok:false,status:409,json:async()=>({error:{code:'cursor_reset_required',message:'Read a new snapshot.'}})}),
    {jsonrpc:'2.0',id:1,result:{isError:true,structuredContent:{error:{code:'cursor_reset_required',message:'Read a new snapshot.'}}}},'the code reaches the workspace as the text the Worker sent');
+  assert.deepEqual((await relay({ok:false,status:409,json:async()=>({error:{code:'cursor_reset_required',message:'Read a new snapshot.',oldest_revision:12}})})).result.structuredContent.error,
+   {code:'cursor_reset_required',message:'Read a new snapshot.',oldest_revision:12},'the retained start travels with the failure');
+  assert.deepEqual((await relay({ok:false,status:409,json:async()=>({error:{code:'cursor_reset_required',message:'Read a new snapshot.',oldest_revision:null}})})).result.structuredContent.error,
+   {code:'cursor_reset_required',message:'Read a new snapshot.',oldest_revision:null},'an explicit null retained start is preserved');
   assert.equal((await relay({ok:false,status:500,json:async()=>({error:'not-structured'})})).result.structuredContent.error.code,'outcome_unknown','a body that is not the structured failure leaves the outcome unknown');
   assert.equal((await relay({ok:false,status:502,json:async()=>null})).result.structuredContent.error.code,'outcome_unknown');
  }finally{window.close();}

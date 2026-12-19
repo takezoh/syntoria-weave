@@ -124,7 +124,7 @@ const delta = array(variant(
 const receipt = objectSchema({
   operation_id: uuid, revision: count, actor, committed_at: timestamp, undo_of: optionalId, changes: delta,
 });
-const domainError = objectSchema({ error: objectSchema({ code: text, message: text }) });
+const domainError = objectSchema({ error: objectSchema({ code: text, message: text, oldest_revision: nullable(count) }, ['code', 'message']) });
 export const resultSchema = (success: Schema) => ({ type: 'object', $defs: inputVocabulary, oneOf: [success, domainError] });
 
 export const results = {
@@ -134,7 +134,7 @@ export const results = {
   perspectives: objectSchema({ perspectives: array(perspective) }),
   view: objectSchema({ items: array(viewItem), revision: count, evaluated_at: timestamp, perspective },
     ['items', 'revision', 'evaluated_at']),
-  feed: objectSchema({ changes: array(receipt), has_more: boolean, through_revision: count, next_cursor: text }),
+  feed: objectSchema({ changes: array(receipt), oldest_revision: nullable(count), has_more: boolean, through_revision: count, next_cursor: text }),
   operation: variant(
     objectSchema({ status: kind('committed'), receipt }),
     objectSchema({ status: enumeration('imported', 'unknown') }),

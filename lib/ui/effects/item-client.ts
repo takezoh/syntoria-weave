@@ -11,8 +11,21 @@ import {decodeChangeCursor, encodeChangeCursor} from '../../domain/cursor-token'
 const PAGE_LIMIT = 50;
 const READ_ATTEMPTS = 3;
 const HISTORY_PAGE = 20;
+const HISTORY_RETRIES = 3;
 
 type Call = (name: string, args: Record<string, unknown>) => Promise<unknown>;
+type Head = {revision: number; change_cursor: string};
+
+/** Distinguishes an absent retained-start field from an explicit null (no retained receipts). */
+function retainedOldest(value: unknown, present: boolean): number | null | undefined {
+  if (!present) return undefined;
+  if (value === null) return null;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+}
+
+function missingRetainedStart(): Error {
+  return failure('unavailable', 'The change history response did not include its retained start. Refresh after the server is updated.');
+}
 
 /** A deterministic version-4 shaped identifier, so a retained request replays onto the same record. */
 export async function deriveCreatedId(operationId: string): Promise<string> {
@@ -95,43 +108,80 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
     }
   }
 
-  /** Cached per head revision: the retained receipts oldest first, read through the forward-only change cursor. */
-  let history: {head: number; receipts: ItemFeedReceipt[]} | null = null;
+  /** Cached per head revision and epoch scope: the retained receipts oldest first, read through the forward-only change cursor. */
+  let history: {head: number; scope: string; receipts: ItemFeedReceipt[]} | null = null;
+  /** The retained start last reported for this store scope; refreshed on first use, each page and cursor resets. */
+  let retainedStart: {scope: string; oldest: number} | null = null;
 
   async function readHistory(): Promise<{head: number; receipts: ItemFeedReceipt[]}> {
-    const head = lastHead ?? await item('list_items', {limit: 1}) as {revision: number; change_cursor: string};
-    if (history?.head === head.revision) return history;
-    const scope = decodeChangeCursor(head.change_cursor).scope;
-    const through = head.revision;
-    // A start position is valid when it is not older than the retained window; validity only grows with position.
-    const readsFrom = async (position: number): Promise<boolean> => {
-      try {
-        await item('get_changes', {cursor: encodeChangeCursor(scope, position, through), limit: 1});
-        return true;
-      } catch (error) {
-        if ((error as {code?: string}).code === 'cursor_reset_required') return false;
-        throw error;
+    let head: Head | null = null;
+    for (let resets = 0; ;) {
+      if (head === null) head = lastHead ?? await item('list_items', {limit: 1}) as Head;
+      let scope = decodeChangeCursor(head.change_cursor).scope;
+      let known = retainedStart?.scope === scope ? retainedStart : null;
+      if (known !== null && known.oldest - 1 > head.revision) {
+        // The cached lastHead predates the known retained window; use the current head as the fence.
+        head = await item('list_items', {limit: 1}) as Head;
+        scope = decodeChangeCursor(head.change_cursor).scope;
+        known = retainedStart?.scope === scope ? retainedStart : null;
       }
-    };
-    let low = 0;
-    let high = through;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (await readsFrom(middle)) high = middle; else low = middle + 1;
+      if (history?.head === head.revision && history.scope === scope) return history;
+      const through = head.revision;
+      let inProbe = false;
+      try {
+        if (known === null) {
+          // The server reports the retained start on a head-position read, so no cursor probe can be older than the window.
+          inProbe = true;
+          const probe = await item('get_changes', {cursor: head.change_cursor, limit: 1}) as ItemChangesPage;
+          inProbe = false;
+          const oldest = retainedOldest(probe.oldest_revision, Object.hasOwn(probe, 'oldest_revision'));
+          if (oldest === undefined) throw missingRetainedStart();
+          if (oldest === null) {
+            history = {head: through, scope, receipts: []};
+            return history;
+          }
+          known = retainedStart = {scope, oldest};
+        }
+        const receipts: ItemFeedReceipt[] = [];
+        let cursor = encodeChangeCursor(scope, known.oldest - 1, through);
+        for (;;) {
+          const page = await item('get_changes', {cursor, limit: HISTORY_PAGE}) as ItemChangesPage;
+          const oldest = retainedOldest(page.oldest_revision, Object.hasOwn(page, 'oldest_revision'));
+          if (oldest === undefined) throw missingRetainedStart();
+          receipts.push(...page.changes);
+          retainedStart = oldest === null ? null : {scope, oldest};
+          if (!page.has_more) break;
+          cursor = page.next_cursor;
+        }
+        history = {head: through, scope, receipts};
+        return history;
+      } catch (error) {
+        const detail = error as {code?: string; oldest_revision?: unknown};
+        if (detail.code !== 'cursor_reset_required') throw error;
+        if (++resets > HISTORY_RETRIES) throw error;
+        history = null;
+        const nextOldest = retainedOldest(detail.oldest_revision, Object.hasOwn(detail, 'oldest_revision'));
+        const previousOldest = retainedStart?.scope === scope ? retainedStart.oldest : null;
+        if (!inProbe && typeof nextOldest === 'number' && nextOldest !== previousOldest && nextOldest - 1 <= through) {
+          // The retained window moved; retry the same head fence from the start the server reported.
+          retainedStart = {scope, oldest: nextOldest};
+          continue;
+        }
+        // The head, epoch or window is unknown to this client; reread the current head and its start.
+        retainedStart = null;
+        head = await item('list_items', {limit: 1}) as Head;
+      }
     }
-    const receipts: ItemFeedReceipt[] = [];
-    let cursor = encodeChangeCursor(scope, low, through);
-    for (;;) {
-      const page = await item('get_changes', {cursor, limit: HISTORY_PAGE}) as ItemChangesPage;
-      receipts.push(...page.changes);
-      if (!page.has_more) break;
-      cursor = page.next_cursor;
-    }
-    history = {head: through, receipts};
-    return history;
   }
 
   async function snapshot(now: () => string, result: UiResult | null = null): Promise<UiSnapshot> {
+    const current = held;
+    if (current !== null && lastHead !== null && lastHead.revision === current.revision) {
+      // A refresh reads the head first: an unchanged revision and epoch-scoped cursor mean the held read is still current.
+      const head = await item('list_items', {limit: 1}) as Head;
+      if (head.revision === current.revision && head.change_cursor === lastHead.change_cursor)
+        return projectItemSnapshot(current, now(), result ?? undefined);
+    }
     held = await readWire();
     return projectItemSnapshot(held, now(), result ?? undefined);
   }

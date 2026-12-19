@@ -375,6 +375,12 @@ export function itemUndoConflicts(snapshot: ItemSnapshot, original: readonly Ite
   return original.some(change => !holdsChangedState(snapshot, change));
 }
 
+/** Whether any changed record's latest version belongs to a later revision; Undo separately compares current state to after. */
+export function itemUndoConflictsForVersions(original: readonly ItemDelta[], latestVersions: readonly string[]) {
+  const latest = new Set(latestVersions);
+  return original.some(change => !latest.has(change.table + ':' + itemDeltaKey(change)));
+}
+
 function undoRecord<T>(
   rows: readonly T[], change: { before: T | null; after: T | null },
   key: (row: T) => string, restore: (row: T) => T,

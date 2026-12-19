@@ -198,7 +198,7 @@ test('Undo refuses removing an Item with a Comment and reverses a Comment on its
 });
 
 test('type changes preserve tags, placement and Comments, and the change feed fixes its page fence', async t => {
-  const { sqlite, rpc, bot } = await fixture(t);
+  const { sqlite, rpc, bot, request, browser } = await fixture(t);
   const key = n => n.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000000';
   const invoke = async (...input) => (await (await rpc(...input)).json()).result.structuredContent;
   const apply = (expected_revision, change) => invoke('apply_item_change', {
@@ -234,7 +234,15 @@ test('type changes preserve tags, placement and Comments, and the change feed fi
   assert.deepEqual((await invoke('query_item_perspective', { id: key(5), at: '2026-01-01T00:00:00Z' }))
     .items.map(row => row.id), [key(1)]);
   sqlite.exec("UPDATE item_head SET epoch='restored' WHERE user_id='owner-a'");
-  assert.equal((await invoke('get_changes', { cursor: second.next_cursor })).error.code, 'cursor_reset_required');
+  const reset = await invoke('get_changes', { cursor: second.next_cursor });
+  assert.equal(reset.error.code, 'cursor_reset_required');
+  assert.equal(reset.error.oldest_revision, 1);
+  const webReset = await request('/api/items', { headers: { 'cf-access-jwt-assertion': browser },
+    body: { name: 'get_changes', arguments: { cursor: second.next_cursor } } });
+  assert.equal(webReset.status, 409);
+  const webError = (await webReset.json()).error;
+  assert.equal(webError.code, 'cursor_reset_required');
+  assert.equal(webError.oldest_revision, 1);
 });
 
 test('a lost D1 batch response is resolved by its receipt without a duplicate Item or event', async t => {

@@ -52,10 +52,13 @@ function showState(text:string,mode:'login'|'retry'|'authenticated'|'recovery'='
  logoutButton.hidden=mode!=='authenticated'&&mode!=='recovery';
 }
 
-/** The Item Worker answers a failed call with `{error:{code,message}}`; any other body leaves the outcome unknown. */
-function failureOf(data:unknown):{code:string;message?:string}{
- const detail=(data as {error?:{code?:unknown;message?:unknown}}|null)?.error;
- return {code:typeof detail?.code==='string'&&detail.code?detail.code:'outcome_unknown',...(typeof detail?.message==='string'?{message:detail.message}:{})};
+/** The Item Worker answers a failed call with `{error:{code,message,...details}}`; any other body leaves the outcome unknown. */
+type Failure={code:string;message?:string;oldest_revision?:number|null};
+function failureOf(data:unknown):Failure{
+ const detail=(data as {error?:{code?:unknown;message?:unknown;oldest_revision?:unknown}}|null)?.error;
+ const failure:Failure={code:typeof detail?.code==='string'&&detail.code?detail.code:'outcome_unknown',...(typeof detail?.message==='string'?{message:detail.message}:{})};
+ if(detail&&Object.hasOwn(detail,'oldest_revision')&&(detail.oldest_revision===null||typeof detail.oldest_revision==='number'))failure.oldest_revision=detail.oldest_revision;
+ return failure;
 }
 
 function sessionUrl(){return new URL('/api/session',runtime!.apiOrigin);}

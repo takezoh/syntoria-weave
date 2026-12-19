@@ -61,8 +61,11 @@ export function createFakeItemStore() {
       const history = [...receipts.values()].map(row => row.receipt);
       const oldest = history.find(row => row.revision > head.revision - 5000 &&
         (row.revision > head.revision - 100 || row.committed_at >= expiresBefore))?.revision ?? null;
-      return { head: { ...head }, oldest, changes: history
-        .filter(row => row.revision > after && row.revision <= (through ?? head.revision)).slice(0, limit) };
+      const changes = history
+        .filter(row => row.revision > after && row.revision <= (through ?? head.revision)).slice(0, limit);
+      const targetVersions = new Map(changes.map(row => [row.revision,
+        [...versions].filter(([, revision]) => revision === row.revision).map(([key]) => key)]));
+      return { head: { ...head }, oldest, changes, targetVersions };
     },
     async commit({ expected, stored }) {
       const { receipt } = stored;

@@ -253,7 +253,7 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
     },
     async history(after, through, limit, cutoff) {
       const session = primary();
-      const [head, oldest, rows] = await scopedRead(session, [
+      const [head, oldest, rows, versions] = await scopedRead(session, [
         headStatement(session),
         session.prepare(`SELECT MIN(r.revision) AS revision FROM operation_receipts r
           JOIN item_head h ON h.user_id=r.user_id WHERE r.user_id=? AND r.revision>h.revision-5000
@@ -261,10 +261,22 @@ export function bindItemStore(db: D1Database, user: string, credential: ItemCred
         session.prepare(`SELECT * FROM operation_receipts WHERE user_id=? AND revision>? AND revision<=
           COALESCE(?, (SELECT revision FROM item_head WHERE user_id=?)) ORDER BY revision LIMIT ?`)
           .bind(user, after, through, user, limit),
+        session.prepare(`SELECT revision, entity, entity_key FROM item_versions WHERE user_id=? AND revision IN (
+          SELECT revision FROM operation_receipts WHERE user_id=? AND revision>? AND revision<=
+            COALESCE(?, (SELECT revision FROM item_head WHERE user_id=?)) ORDER BY revision LIMIT ?
+        ) ORDER BY revision, entity, entity_key`)
+          .bind(user, user, after, through, user, limit),
       ]);
+      const targetVersions = new Map<number, string[]>();
+      for (const row of versions as { revision: number; entity: string; entity_key: string }[]) {
+        const keys = targetVersions.get(row.revision) ?? [];
+        keys.push(row.entity + ':' + row.entity_key);
+        targetVersions.set(row.revision, keys);
+      }
       return {
         head: requiredHead(head), oldest: oldest[0].revision as number | null,
         changes: (rows as ReceiptRow[]).map(row => decodeReceipt(row).receipt),
+        targetVersions,
       };
     },
     async commit({ expected, stored }: ItemCommit) {

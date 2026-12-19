@@ -1,6 +1,6 @@
 import { decodeChangeCursor, encodeChangeCursor } from '../domain/cursor-token';
 import { ActionError, canonical, exact, fail, id, instant, object } from '../domain/values';
-import { deferBeyondDueWarnings, evaluateItemPerspective, evaluateItemView, itemDeltaKey, itemType, itemUndoConflicts, planItemChanges, planItemUndo } from '../domain/item';
+import { deferBeyondDueWarnings, evaluateItemPerspective, evaluateItemView, itemType, itemUndoConflictsForVersions, planItemChanges, planItemUndo } from '../domain/item';
 import { assertItemCollectionBudget, MAX_ITEM_CHANGES, MAX_ITEM_RECEIPT_BYTES, serializedItemBytes } from '../domain/item-budget';
 import type { Item, ItemDelta, ItemFeedReceipt, ItemReceipt, ItemSnapshot } from '../data/types';
 import type { ItemAccess, ItemHead, ItemStore } from './item-ports';
@@ -140,8 +140,7 @@ export function createItemService({ store, access, now, changeScope, storeScope 
 
     function planUndo(receipt: ItemReceipt) {
       if (alreadyUndone) fail('not_undoable', 'This operation cannot be undone.', 409);
-      const latest = new Set(targetVersions);
-      if (receipt.changes.some(delta => !latest.has(delta.table + ':' + itemDeltaKey(delta))))
+      if (itemUndoConflictsForVersions(receipt.changes, targetVersions))
         fail('undo_conflict', 'A later operation changed this record.', 409);
       try {
         return planItemUndo(snapshot, receipt.changes, context);
@@ -170,13 +169,11 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     };
   }
 
-  /** Decides, against the current state, whether each receipt's Undo would lose a later change. */
-  async function undoConflictsFor(page: readonly ItemReceipt[]): Promise<ItemFeedReceipt[]> {
+  /** Decides, against each changed record's latest revision, whether Undo would lose a later change. */
+  function undoConflictsFor(page: readonly ItemReceipt[], targetVersions: ReadonlyMap<number, readonly string[]>): ItemFeedReceipt[] {
     if (!page.length) return [];
-    const commentItems = [...new Set(page.flatMap(row => row.changes.flatMap(delta =>
-      delta.table === 'comments' ? [(delta.after ?? delta.before)!.item_id] : [])))];
-    const { snapshot } = await store.snapshot(commentItems);
-    return page.map(row => ({ ...row, undo_conflict: itemUndoConflicts(snapshot, row.changes) }));
+    return page.map(row => ({ ...row,
+      undo_conflict: itemUndoConflictsForVersions(row.changes, targetVersions.get(row.revision) ?? []) }));
   }
 
   async function changes(args: Record<string, unknown>) {
@@ -187,25 +184,29 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     const state = await store.history(cursor.position, cursor.through_revision, limit + 1, cutoff);
     const scope = await changeScope(state.head.epoch);
     const through = cursor.through_revision ?? state.head.revision;
+    const reset = (message: string): never => fail('cursor_reset_required', message, 409, { oldest_revision: state.oldest });
     if (scope !== cursor.scope || through > state.head.revision || cursor.position > through
         || (cursor.position < through && (state.oldest === null || cursor.position < state.oldest - 1))) {
-      fail('cursor_reset_required', 'Read a new snapshot and continue from its cursor.', 409);
+      reset('Read a new snapshot and continue from its cursor.');
     }
     let position = cursor.position;
     const page: ItemReceipt[] = [];
     let bytes = 0;
     for (const row of state.changes.slice(0, limit)) {
-      if (row.revision !== position + 1) fail('cursor_reset_required', 'Change history is incomplete. Read a new snapshot.', 409);
+      if (row.revision !== position + 1) reset('Change history is incomplete. Read a new snapshot.');
       const size = new TextEncoder().encode(JSON.stringify(row)).length;
       if (page.length && bytes + size > 1_000_000) break;
       bytes += size;
       page.push(row);
       position = row.revision;
     }
-    if (position < through && !page.length) fail('cursor_reset_required', 'Change history is incomplete. Read a new snapshot.', 409);
+    if (position < through && !page.length) reset('Change history is incomplete. Read a new snapshot.');
     const hasMore = position < through;
-    const feed = await undoConflictsFor(page);
-    return { changes: feed, has_more: hasMore, through_revision: through, next_cursor: encodeChangeCursor(scope, position, hasMore ? through : null) };
+    const feed = undoConflictsFor(page, state.targetVersions);
+    return {
+      changes: feed, oldest_revision: state.oldest, has_more: hasMore,
+      through_revision: through, next_cursor: encodeChangeCursor(scope, position, hasMore ? through : null),
+    };
   }
 
   async function receipt(args: Record<string, unknown>) {
