@@ -15,7 +15,7 @@ test('independent SPA keeps its mounted proposal across expiry, account mismatch
   if(url==='https://api.example.com/api/session')return {ok:!expired,status:expired?401:200,json:async()=>({store_scope:identity,csrf_token:'gate-csrf'})};
   if(url==='https://gate.example.com/browser/session')return {ok:true,status:200,json:async()=>({csrf_token:'logout-csrf'})};
   if(url==='https://gate.example.com/browser/logout'){logoutCalls.push({url,options});return {ok:true,status:204};}
-  writes.push(JSON.parse(options.body));return {ok:!expired,status:expired?401:200,json:async()=>expired?{error:'unauthenticated'}:{revision:1}};
+  writes.push(JSON.parse(options.body));return {ok:!expired,status:expired?401:200,json:async()=>expired?{error:{code:'unauthenticated',message:'Sign in again.'}}:{revision:1}};
  };
  try{
   window.eval(ts.transpileModule(await readFile('web/client.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText);
@@ -111,5 +111,28 @@ test('Access same-origin reauthentication retains the mounted proposal and never
   expired=false;notify({data:{type:'session-refresh'}});await settle();assert.equal(frame.contentWindow,mounted);assert.equal(window.document.querySelector('#access').hidden,true);
   window.document.querySelector('#logout').click();await settle();assert.equal(opens[1],'https://app.example.com/cdn-cgi/access/logout');
   assert.equal(calls.some(url=>url.includes('gate.')||url.includes('/browser/')),false);
+ }finally{window.close();}
+});
+
+test('the relay passes the Worker\'s structured failure code to the workspace so it can tell a stale cursor from an unknown outcome',async()=>{
+ const dom=new JSDOM('<header id="access"><span id="message"></span><button id="login"></button><button id="retry"></button><button id="logout"></button></header><iframe id="workspace"></iframe>',{url:'https://app.example.com',runScripts:'outside-only'});
+ const {window}=dom;let failure;
+ window.BroadcastChannel=class{set onmessage(_fn){}};
+ window.fetch=async path=>{const url=String(path);
+  if(url==='/runtime-config.json')return {ok:true,json:async()=>({apiOrigin:'https://app.example.com',authProvider:'access'})};
+  if(url==='https://app.example.com/api/session')return {ok:true,status:200,json:async()=>({store_scope:'same-owner',csrf_token:'access-csrf'})};
+  if(url==='https://app.example.com/api/items')return failure;
+  throw new Error('Unexpected request.');
+ };
+ try{
+  window.eval(ts.transpileModule(await readFile('web/client.ts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText);
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));await settle();
+  const frame=window.document.querySelector('iframe'),mounted=frame.contentWindow,posted=[];mounted.postMessage=data=>posted.push(JSON.parse(JSON.stringify(data)));
+  let id=0;
+  const relay=async response=>{failure=response;const request={jsonrpc:'2.0',id:++id,method:'tools/call',params:{name:'get_changes',arguments:{}}};window.dispatchEvent(new window.MessageEvent('message',{source:mounted,origin:window.location.origin,data:request}));await settle();return posted.at(-1);};
+  assert.deepEqual(await relay({ok:false,status:409,json:async()=>({error:{code:'cursor_reset_required',message:'Read a new snapshot.'}})}),
+   {jsonrpc:'2.0',id:1,result:{isError:true,structuredContent:{error:{code:'cursor_reset_required',message:'Read a new snapshot.'}}}},'the code reaches the workspace as the text the Worker sent');
+  assert.equal((await relay({ok:false,status:500,json:async()=>({error:'not-structured'})})).result.structuredContent.error.code,'outcome_unknown','a body that is not the structured failure leaves the outcome unknown');
+  assert.equal((await relay({ok:false,status:502,json:async()=>null})).result.structuredContent.error.code,'outcome_unknown');
  }finally{window.close();}
 });
