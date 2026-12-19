@@ -47,8 +47,10 @@ const sortKey = objectSchema({
 }, ['field', 'direction']);
 export const query = {
   ...objectSchema({ where: condition, order_by: { ...array(sortKey), maxItems: limits.maxSortKeys } }, []),
-  description: 'Recursive predicates on status, flagged, is_deferred, project_id and tag_id. Classification predicates include descendants by default. Null matches unassigned or untagged Items. Optional order_by sorts the matching rows.',
+  description: 'Recursive predicates on status, flagged, is_deferred, project_id and tag_id. Classification predicates include descendants by default. Null matches unassigned or untagged Items. Optional order_by sorts the matching rows; keys apply in the written order, so a later key breaks ties left by earlier keys.',
 };
+const perspectiveView = enumeration('list', 'timeline');
+const perspectiveViewDescription = 'Renders the matches as the ordinary Item list (the default; omitting it or sending list stores no view member) or as a reading Timeline that shows each match\'s date, Title, full Notes, Tags and row attention in the saved sort order.';
 
 const patch = {
   type: itemType, title: name, status, parent_id: optionalId, project_id: optionalId,
@@ -71,7 +73,11 @@ const change = variant(putItem,
     ['id', 'item_id', 'text']),
   operation('put_tag', { id: uuid, name, description, parent_id: optionalId, order: count }, ['id']),
   operation('set_item_tag', { item_id: uuid, tag_id: uuid, assigned: boolean }, ['item_id', 'tag_id', 'assigned']),
-  operation('put_perspective', { id: uuid, name, description, type: optionalItemType, query }, ['id']),
+  { ...operation('put_perspective', {
+    id: uuid, name, description, type: optionalItemType, query,
+    view: { ...perspectiveView, description: perspectiveViewDescription },
+  }, ['id']),
+    description: 'Create a View with a name, or edit an existing one by id. query replaces the definition with a version 2 query. view is list (the default, stored as no member) or timeline; omitting view on edit preserves it and list clears it, and a view-only edit is complete.' },
   operation('remove_tag', { id: uuid }, ['id']),
   operation('remove_perspective', { id: uuid }, ['id']),
 );
@@ -105,11 +111,12 @@ const filter = objectSchema({
 const definition = { id: uuid, name: text, description: text, ...revisions };
 const perspective = objectSchema({
   type: optionalItemType,
+  view: perspectiveView,
   definition: variant(
     objectSchema({ ...definition, definition_version: { type: 'integer', const: 1 }, filter }),
     objectSchema({ ...definition, definition_version: { type: 'integer', const: 2 }, query }),
   ),
-});
+}, ['type', 'definition']);
 const delta = array(variant(
   ...Object.entries({ items: item, comments: comment, tags: tag, assignments: assignment, perspectives: perspective })
     .map(([table, row]) => objectSchema({ table: kind(table), before: nullable(row), after: nullable(row) })),
@@ -125,7 +132,8 @@ export const results = {
   commentList: objectSchema({ comments: array(comment), next_id: optionalId }),
   tags: objectSchema({ tags: array(tag), assignments: array(assignment), revision: count }),
   perspectives: objectSchema({ perspectives: array(perspective) }),
-  view: objectSchema({ items: array(viewItem), revision: count, evaluated_at: timestamp }),
+  view: objectSchema({ items: array(viewItem), revision: count, evaluated_at: timestamp, perspective, view: perspectiveView },
+    ['items', 'revision', 'evaluated_at']),
   feed: objectSchema({ changes: array(receipt), has_more: boolean, through_revision: count, next_cursor: text }),
   operation: variant(
     objectSchema({ status: kind('committed'), receipt }),

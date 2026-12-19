@@ -252,7 +252,11 @@ export function createItemService({ store, access, now, changeScope, storeScope 
           const key = id(args.id);
           const perspective = snapshot.perspectives.find(view => view.definition.id === key);
           if (!perspective) fail('not_found', 'Perspective does not exist.', 404);
-          return { items: evaluateItemPerspective(snapshot, perspective, at), revision: head.revision, evaluated_at: at };
+          return {
+            items: evaluateItemPerspective(snapshot, perspective, at), revision: head.revision, evaluated_at: at,
+            perspective,
+            ...(perspective.view ? { view: perspective.view } : {}),
+          };
         }
         const type = args.type == null ? null : itemType(args.type);
         return { items: evaluateItemView(snapshot, args.query, type, at), revision: head.revision, evaluated_at: at };

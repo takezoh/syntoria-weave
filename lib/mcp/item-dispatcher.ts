@@ -12,7 +12,7 @@ import {
 } from './item-tool-schemas';
 
 export const itemServer = { name: 'action-tools', version: '0.4.0' };
-const instructions = 'Read the current revision, preview the proposed change, then apply the same input with a new operation ID. After a lost response, look up the ID and preserve the exact arguments for replay. Events are hints to read get_changes.';
+const instructions = 'Read the current revision, preview the proposed change, then apply the same input with a new operation ID. After a lost response, look up the ID and preserve the exact arguments for replay. Events are hints to read get_changes. Saved perspectives may set view to list (the default, stored as no view member) or timeline, which renders the saved order as a reading Timeline with each match\'s date, Title, full Notes, Tags and row attention. order_by keys apply in the written order, so a later key decides ties.';
 const page = { after_id: uuid, limit: { type: 'integer', minimum: 1, maximum: 50 } };
 const proposal = { schemaVersion, expected_revision: expectedRevision, ...changeInput };
 const proposalKeys = ['schemaVersion', 'expected_revision'];
@@ -41,8 +41,8 @@ const tools = [
     ...page, item_id: uuid,
   }, results.commentList, ['item_id']),
   tool('list_item_tags', 'Read Tag definitions and direct Item–Tag assignments together at one revision.', {}, results.tags),
-  tool('list_item_perspectives', 'Read saved View definitions and their Item type filters.', {}, results.perspectives),
-  tool('query_item_perspective', 'Evaluate a saved View by ID or a temporary query with an optional Item type. Returns the matching Items, current revision and evaluation instant. The query never saves a View.', {
+  tool('list_item_perspectives', 'Read saved View definitions, their optional Item type filters and optional view. A saved View is list by default (stored as no view member) or timeline, which renders each match\'s date, Title, full Notes, Tags and row attention in the saved order as a reading Timeline.', {}, results.perspectives),
+  tool('query_item_perspective', 'Evaluate a saved View by ID or a temporary query with an optional Item type. A saved View also returns its definition and optional view; the query never saves a View. order_by keys apply in the written order, so a later key breaks ties left by earlier keys. A timeline view displays those same matches and order without re-sorting by date.', {
     id: uuid, query, type: optionalItemType, at: timestamp,
   }, results.view, [], {
     $defs: inputVocabulary,
@@ -54,10 +54,10 @@ const tools = [
   tool('get_item_operation', 'Look up an exact operation ID after a lost response. A committed receipt identifies the saved result. An imported ID cannot be replayed or undone.', {
     operation_id: uuid,
   }, results.operation, ['operation_id']),
-  tool(itemPreviewTool, 'With write permission, inspect the before and projected after records for a change or ordered batch at the current revision. Preview never reserves IDs, writes or enqueues delivery.', {
+  tool(itemPreviewTool, 'With write permission, inspect the before and projected after records for a change or ordered batch at the current revision. Preview never reserves IDs, writes or enqueues delivery. For put_perspective, view list is the default and stored as no member, timeline selects the reading Timeline, omission on edit preserves it and list clears it.', {
     ...proposal,
   }, results.preview, proposalKeys, { $defs: inputVocabulary, ...changeChoice }),
-  tool('apply_item_change', 'Apply a change or ordered batch atomically at the expected revision. Create referenced records first and change each record at most once. Reuse the exact operation ID and arguments only to resolve an unknown outcome.', {
+  tool('apply_item_change', 'Apply a change or ordered batch atomically at the expected revision. Create referenced records first and change each record at most once. Reuse the exact operation ID and arguments only to resolve an unknown outcome. For put_perspective, view list is the default and stored as no member, timeline selects the reading Timeline, omission on edit preserves it and list clears it; a view-only edit is complete.', {
     ...proposal, operation_id: uuid,
   }, results.receipt, [...proposalKeys, 'operation_id'], { $defs: inputVocabulary, ...changeChoice }, false),
   tool('undo_item_change', 'Undo one committed Item operation, including a batch, when its records and their references still allow reversal. Uses its own operation ID and expected revision.', {
