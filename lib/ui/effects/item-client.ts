@@ -132,6 +132,13 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
   }
 
   async function snapshot(now: () => string, result: UiResult | null = null): Promise<UiSnapshot> {
+    const current = held;
+    if (current !== null && lastHead !== null && lastHead.revision === current.revision) {
+      // A refresh reads the head first: an unchanged revision and epoch-scoped cursor mean the held read is still current.
+      const head = await item('list_items', {limit: 1}) as {revision: number; change_cursor: string};
+      if (head.revision === current.revision && head.change_cursor === lastHead.change_cursor)
+        return projectItemSnapshot(current, now(), result ?? undefined);
+    }
     held = await readWire();
     return projectItemSnapshot(held, now(), result ?? undefined);
   }

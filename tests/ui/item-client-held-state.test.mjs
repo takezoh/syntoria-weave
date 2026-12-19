@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createItemToolClient} from '../../lib/ui/effects/item-client.ts';
 import {applyReceiptToRead} from '../../lib/ui/model/item-read.ts';
+import {encodeChangeCursor} from '../../lib/domain/cursor-token.ts';
 import {createItemWidgetHost, itemRow} from '../helpers/item-widget-host.mjs';
 
 const NOW = '2026-10-03T00:00:00.000Z';
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const op = n => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
 
-async function fixture({lose = () => false} = {}) {
+async function fixture({lose = () => false, head = null} = {}) {
   const actions = Array.from({length: 60}, (_, i) => ({id: uuid(100 + i), title: 'Action ' + i, order: i, status: 'active', parent_id: null, project_id: null}));
   actions.push({id: uuid(200), title: 'Parent', order: 100, status: 'active', parent_id: null, project_id: null});
   actions.push({id: uuid(201), title: 'Child 1', order: 1, status: 'active', parent_id: uuid(200), project_id: null});
@@ -16,19 +17,57 @@ async function fixture({lose = () => false} = {}) {
   const state = {schemaVersion: 2, revision: 1, projects: [{id: uuid(1), name: 'Project', order: 1}], tags: [{id: uuid(2), name: 'Tag'}, {id: uuid(3), name: 'Tag B'}], perspectives: [], actions};
   const host = await createItemWidgetHost(state);
   const wire = [];
+  const requests = [];
   const stub = {request: async (_method, params) => {
     wire.push(params.name);
+    requests.push({name: params.name, arguments: params.arguments});
     const result = await host.invoke(params.name, params.arguments);
     if (lose(params)) throw Object.assign(new Error('The response was lost.'), {code: 'outcome_unknown'});
+    if (head && params.name === 'list_items' && params.arguments?.limit === 1)
+      return {...result, structuredContent: head(result.structuredContent)};
     return result;
   }, notify() {}, registerRequestHandler: () => () => {}, subscribe: () => () => {}, subscribeContext: () => () => {}, dispose() {}};
   const call = createItemToolClient(stub, Promise.resolve(), undefined, () => NOW);
-  return {host, wire, call};
+  return {host, wire, requests, call};
 }
 
 /** Each full read of the Item state requests the Tag catalog exactly once, however the state is paged. */
 const fullReads = names => names.filter(name => name === 'list_item_tags').length;
 const withoutResult = snapshot => ({...snapshot, result: undefined});
+
+test('an unchanged refresh reads only the head and reprojects the held state', async () => {
+  const {wire, requests, call} = await fixture();
+  const first = await call('read_items');
+  assert.equal(fullReads(wire), 1);
+  const before = requests.length;
+  const refreshed = await call('read_items');
+  assert.deepEqual(requests.slice(before), [{name: 'list_items', arguments: {limit: 1}}]);
+  assert.equal(fullReads(wire), 1, 'an unchanged refresh does not read the full snapshot');
+  assert.deepEqual(withoutResult(refreshed), withoutResult(first));
+});
+
+test('a refresh rereads the whole state when the head revision differs but the cursor matches', async () => {
+  const {wire, requests, call} = await fixture({head: result => ({...result, revision: result.revision + 1})});
+  await call('read_items');
+  const before = requests.length;
+  const reads = fullReads(wire);
+  await call('read_items');
+  assert.equal(fullReads(wire), reads + 1, 'a changed revision forces a full read');
+  assert.ok(wire.slice(before).includes('list_item_tags'));
+  assert.deepEqual(requests[before], {name: 'list_items', arguments: {limit: 1}});
+  assert.ok(requests.slice(before).some(request => request.name === 'list_items' && request.arguments?.limit === 50));
+});
+
+test('a refresh rereads the whole state when only the change cursor differs', async () => {
+  const {wire, requests, call} = await fixture({head: result => ({...result, change_cursor: encodeChangeCursor('b'.repeat(43), result.revision)})});
+  await call('read_items');
+  const before = requests.length;
+  const reads = fullReads(wire);
+  await call('read_items');
+  assert.equal(fullReads(wire), reads + 1, 'a changed change cursor forces a full read');
+  assert.ok(wire.slice(before).includes('list_item_tags'));
+  assert.deepEqual(requests[before], {name: 'list_items', arguments: {limit: 1}});
+});
 
 test('a saved edit costs one preview and one apply and yields exactly the state a fresh read returns', async () => {
   const {wire, call} = await fixture();
