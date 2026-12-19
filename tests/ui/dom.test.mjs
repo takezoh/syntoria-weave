@@ -731,3 +731,139 @@ test('an action completed again after its completion was undone is saved again',
  assert.equal(f.requests.filter(r=>r.name==='apply_item_change').length,2,'the second completion is sent, not dropped as a repeat');
  assert.equal((await itemOf(f,f.action.id)).status,'completed');
 });
+
+test('saved timeline perspective renders matches in saved order with date, full Notes, Tags, attention and opens the Inspector', async t => {
+ const timelineId='00000000-0000-4000-8000-000000000301',parentTag='00000000-0000-4000-8000-000000000302',childTag='00000000-0000-4000-8000-000000000303';
+ const f=createFixture(widgetHtml,{initialize:{hostContext:{locale:'en-US',timeZone:'UTC'}}});t.after(()=>f.dom.window.close());await settle();
+ const d=f.dom.window.document,w=f.dom.window,base=f.action;
+ Object.assign(base,{title:'Oldest digest',notes:'# Week 12\n\n- shipped **A** and `https://example.test/raw`\n- [docs](https://example.test/docs)\n\n<img src=x onerror=alert(1)>',created_at:'2026-10-01T12:00:00.000Z',updated_at:'2026-10-01T12:00:00.000Z',defer_until:'2099-01-01T00:00:00.000Z',tags:[{id:childTag}]});
+ const newer={...base,id:'00000000-0000-4000-8000-000000000304',title:'Newer digest',notes:'Newer notes',created_at:'2026-10-03T12:00:00.000Z',updated_at:'2026-10-03T12:00:00.000Z',defer_until:null,status:'on-hold',order:1};
+ const dropped={...base,id:'00000000-0000-4000-8000-000000000305',title:'Dropped digest',notes:'Dropped notes',created_at:'2026-10-02T12:00:00.000Z',updated_at:'2026-10-02T12:00:00.000Z',defer_until:null,status:'dropped',order:2};
+ const completed={...base,id:'00000000-0000-4000-8000-000000000306',title:'Completed digest',notes:'Done notes',created_at:'2026-10-04T12:00:00.000Z',updated_at:'2026-10-04T12:00:00.000Z',defer_until:null,status:'completed',order:3};
+ f.state.actions.push(newer,dropped,completed);
+ f.state.tags.push({id:parentTag,name:'Reading',description:'',parent_id:null,order:0},{id:childTag,name:'Digest',description:'',parent_id:parentTag,order:0});
+ f.state.perspectives=[{order:0,id:timelineId,name:'Reading',description:'Weekly reading',view:'timeline',definition_version:2,query:{where:{field:'status',op:'in',values:['active','on-hold','completed','dropped']},order_by:[{field:'created_at',direction:'desc'}]}}];
+ d.getElementById('refresh').click();await settle();
+ d.querySelector('[data-focus-key="perspective:'+timelineId+'"]').click();await settle();
+ const list=d.getElementById('actions');assert.equal(list.classList.contains('timeline'),true);assert.equal(list.getAttribute('role'),'list');
+ const items=[...d.querySelectorAll('#actions .timeline-item')];
+ assert.deepEqual(items.map(item=>item.querySelector('.timeline-title').textContent),['Completed digest','Newer digest','Dropped digest','Oldest digest'],'reads in the saved order');
+ assert.deepEqual(items.map(item=>item.querySelector('time').getAttribute('datetime')),
+  ['2026-10-04T12:00:00.000Z','2026-10-03T12:00:00.000Z','2026-10-02T12:00:00.000Z','2026-10-01T12:00:00.000Z']);
+ for(const time of items.map(item=>item.querySelector('time')))assert.match(time.textContent,/2026/,'the visible day names the year');
+ assert.equal(items[0].querySelector('.timeline-status').textContent,'Done');
+ assert.equal(items[1].querySelector('.timeline-status').textContent,'Waiting');
+ assert.equal(items[2].querySelector('.timeline-status').textContent,'Dropped');
+ assert.equal(items[3].querySelector('.timeline-status'),null);
+ const notes=items[3].querySelector('.timeline-notes');
+ assert.equal(notes.querySelector('h5').textContent,'Week 12');assert.equal(notes.querySelector('strong').textContent,'A');assert.equal(notes.querySelector('code').textContent.includes('https://example.test/'),true);
+ assert.deepEqual([...notes.querySelectorAll('a')].map(a=>[a.textContent,a.getAttribute('href'),a.target,a.rel]),[['docs','https://example.test/docs','_blank','noopener noreferrer']]);
+ assert.equal(notes.querySelector('img'),null);assert.match(notes.textContent,/<img src=x onerror=alert\(1\)>/);
+ assert.deepEqual([...items[3].querySelectorAll('.timeline-tags .badge')].map(node=>node.textContent),['Reading/Digest']);
+ assert.ok(items[3].querySelector('.timeline-attention[title="Later"]'),'the deferred row keeps the same attention badge as the row');
+ assert.equal(items[0].draggable,false);assert.equal(items[0].querySelector('.action-select'),null);
+ assert.match(d.querySelector('style').textContent,/\.timeline-item\{/);
+ items[3].querySelector('.timeline-open').click();await settle();
+ assert.equal(d.getElementById('editor').hidden,false);assert.equal(d.getElementById('editTitle').value,'Oldest digest');
+ assert.deepEqual([...d.querySelectorAll('#actions .timeline-item')].map(node=>node.classList.contains('selected')),[false,false,false,true]);
+ const beforeLink=f.requests.length,link=items[3].querySelector('.timeline-notes a');
+ link.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));await settle();
+ assert.equal(d.getElementById('editTitle').value,'Oldest digest');
+ assert.ok(f.requests.slice(beforeLink).some(request=>request.method==='ui/open-link'&&request.args.url==='https://example.test/docs'));
+ d.querySelector('[data-view="inbox"]').click();await settle();
+ assert.equal(list.classList.contains('timeline'),false);assert.equal(d.querySelectorAll('#actions .timeline-item').length,0);assert.ok(d.querySelector('#actions .action-row'));
+});
+
+test('timeline date choice handles title order, empty date columns and distinguishable years', async t => {
+ const titleId='00000000-0000-4000-8000-000000000311',dueId='00000000-0000-4000-8000-000000000312';
+ const f=createFixture(widgetHtml,{initialize:{hostContext:{locale:'en-US',timeZone:'UTC'}}});t.after(()=>f.dom.window.close());await settle();
+ const d=f.dom.window.document,base=f.action;
+ Object.assign(base,{title:'Beta',notes:'beta',created_at:'2025-12-31T12:00:00.000Z',updated_at:'2025-12-31T12:00:00.000Z',due_at:null});
+ const alpha={...base,id:'00000000-0000-4000-8000-000000000313',title:'Alpha',notes:'alpha',created_at:'2026-01-02T12:00:00.000Z',updated_at:'2026-01-02T12:00:00.000Z',due_at:'2026-01-05T09:00:00.000Z',order:1};
+ const gamma={...base,id:'00000000-0000-4000-8000-000000000314',title:'Gamma',notes:'gamma',created_at:'2026-01-01T12:00:00.000Z',updated_at:'2026-01-01T12:00:00.000Z',due_at:null,order:2};
+ f.state.actions.push(alpha,gamma);
+ f.state.perspectives=[
+  {order:0,id:titleId,name:'By title',view:'timeline',definition_version:2,query:{where:{field:'status',op:'in',values:['active']},order_by:[{field:'title',direction:'asc'}]}},
+  {order:1,id:dueId,name:'By deadline',view:'timeline',definition_version:2,query:{where:{field:'status',op:'in',values:['active']},order_by:[{field:'due_at',direction:'asc'}]}},
+ ];
+ d.getElementById('refresh').click();await settle();
+ d.querySelector('[data-focus-key="perspective:'+titleId+'"]').click();await settle();
+ let items=[...d.querySelectorAll('#actions .timeline-item')];
+ assert.deepEqual(items.map(item=>item.querySelector('.timeline-title').textContent),['Alpha','Beta','Gamma'],'title order is the reading order');
+ assert.deepEqual(items.map(item=>item.querySelector('time').textContent),['Fri, Jan 2, 2026','Wed, Dec 31, 2025','Thu, Jan 1, 2026'],'dates show the year and need not be chronological');
+ d.querySelector('[data-focus-key="perspective:'+dueId+'"]').click();await settle();
+ items=[...d.querySelectorAll('#actions .timeline-item')];
+ assert.equal(items[0].querySelector('.timeline-title').textContent,'Alpha');
+ assert.equal(items[0].querySelector('time').getAttribute('datetime'),'2026-01-05T09:00:00.000Z');
+ assert.equal(items[1].querySelector('time'),null,'an empty due date shows no date instead of another column');
+ assert.equal(items[2].querySelector('time'),null);
+});
+
+test('refresh keeps unchanged timeline nodes, text selection, scroll and unsaved reading edits while changing only changed items', async t => {
+ const timelineId='00000000-0000-4000-8000-000000000321';
+ const f=createFixture(widgetHtml,{initialize:{hostContext:{locale:'en-US',timeZone:'UTC'}}});t.after(()=>f.dom.window.close());await settle();
+ const d=f.dom.window.document,w=f.dom.window,base=f.action;
+ Object.assign(base,{title:'First digest',notes:'# Heading one\n\nBody',created_at:'2026-10-01T12:00:00.000Z',updated_at:'2026-10-01T12:00:00.000Z'});
+ const second={...base,id:'00000000-0000-4000-8000-000000000322',title:'Second digest',notes:'# Heading two\n\nOther',created_at:'2026-10-02T12:00:00.000Z',updated_at:'2026-10-02T12:00:00.000Z',order:1};
+ f.state.actions.push(second);
+ f.state.perspectives=[{order:0,id:timelineId,name:'Reading',view:'timeline',definition_version:2,query:{order_by:[{field:'created_at',direction:'asc'}]}}];
+ d.getElementById('refresh').click();await settle();
+ d.querySelector('[data-focus-key="perspective:'+timelineId+'"]').click();await settle();
+ let items=[...d.querySelectorAll('#actions .timeline-item')];
+ items[0].querySelector('.timeline-open').click();await settle();editText(f);
+ const firstNode=d.querySelectorAll('#actions .timeline-item')[0],secondNode=d.querySelectorAll('#actions .timeline-item')[1],heading=firstNode.querySelector('.timeline-notes h5');
+ const notes=d.getElementById('editNotes');notes.focus();notes.value='Retained while reading';notes.dispatchEvent(new w.Event('input',{bubbles:true}));
+ const range=d.createRange();range.selectNodeContents(heading);const selection=w.getSelection();selection.removeAllRanges();selection.addRange(range);
+ const list=d.querySelector('.list-panel');list.scrollTop=140;
+ second.title='Second digest renamed';second.revision=(second.revision??1)+1;f.state.revision=(f.state.revision??1)+1;
+ d.getElementById('refresh').click();await settle();
+ items=[...d.querySelectorAll('#actions .timeline-item')];
+ assert.equal(items[0],firstNode,'the unchanged item keeps its node');assert.notEqual(items[1],secondNode,'the changed node is replaced');
+ assert.equal(items[0].querySelector('.timeline-notes h5'),heading);
+ assert.equal(selection.toString(),'Heading one');assert.equal(list.scrollTop,140);assert.equal(notes.value,'Retained while reading');assert.equal(d.activeElement,notes);
+ assert.equal(items[1].querySelector('.timeline-title').textContent,'Second digest renamed');
+ notes.value='Retained while reading';notes.dispatchEvent(new w.Event('blur'));await settle();
+});
+
+test('a changed Timeline notes link opens its new URL and a selection inside an item does not swallow the open control', async t => {
+ const timelineId='00000000-0000-4000-8000-000000000331';
+ const f=createFixture(widgetHtml);t.after(()=>f.dom.window.close());await settle();
+ const d=f.dom.window.document,w=f.dom.window;
+ f.action.title='Linked digest';f.action.notes='See [old](https://example.test/old)';
+ f.state.perspectives=[{order:0,id:timelineId,name:'Reading',view:'timeline',definition_version:2,query:{order_by:[{field:'created_at',direction:'desc'}]}}];
+ d.getElementById('refresh').click();await settle();
+ d.querySelector('[data-focus-key="perspective:'+timelineId+'"]').click();await settle();
+ const heading=d.querySelector('.timeline-notes p');const range=d.createRange();range.selectNodeContents(heading);const selection=w.getSelection();selection.removeAllRanges();selection.addRange(range);
+ let item=d.querySelector('.timeline-item');
+ item.querySelector('.timeline-body').dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));await settle();
+ assert.equal(d.getElementById('editor').hidden,true,'a body press inside a text selection does not open the Inspector');
+ // The open control always opens it even while that selection remains.
+ item.querySelector('.timeline-open').click();await settle();
+ assert.equal(d.getElementById('editor').hidden,false);assert.equal(d.getElementById('editTitle').value,'Linked digest');
+ f.action.notes='See [new](https://example.test/new)';f.action.revision++;f.state.revision=(f.state.revision??1)+1;
+ d.getElementById('refresh').click();await settle();
+ item=d.querySelector('.timeline-item');const before=f.requests.length,link=item.querySelector('.timeline-notes a');
+ assert.equal(link.textContent,'new');link.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));await settle();
+ assert.ok(f.requests.slice(before).some(request=>request.method==='ui/open-link'&&request.args.url==='https://example.test/new'));
+});
+
+test('timeline honours multi-key saved order and mobile Back restores focus to the timeline item', async t => {
+ const timelineId='00000000-0000-4000-8000-000000000341';
+ const f=createFixture(widgetHtml,{matchMedia:mobileMatchMedia,initialize:{hostContext:{locale:'en-US',timeZone:'UTC'}}});t.after(()=>f.dom.window.close());await settle();
+ const d=f.dom.window.document,base=f.action,stamp='2026-10-02T12:00:00.000Z';
+ Object.assign(base,{title:'Delta digest',created_at:'2026-10-02T12:00:00.000Z',updated_at:stamp});
+ const alpha={...base,id:'00000000-0000-4000-8000-000000000342',title:'Alpha digest',order:1};
+ const older={...base,id:'00000000-0000-4000-8000-000000000343',title:'Charlie digest',created_at:'2026-10-01T12:00:00.000Z',updated_at:'2026-10-01T12:00:00.000Z',order:2};
+ f.state.actions.push(alpha,older);
+ f.state.perspectives=[{order:0,id:timelineId,name:'Reading',view:'timeline',definition_version:2,query:{order_by:[{field:'created_at',direction:'desc'},{field:'title',direction:'asc'}]}}];
+ d.getElementById('refresh').click();await settle();
+ d.getElementById('navigationToggle').click();d.querySelector('[data-focus-key="perspective:'+timelineId+'"]').click();await settle();
+ const titles=()=>[...d.querySelectorAll('#actions .timeline-title')].map(node=>node.textContent);
+ assert.deepEqual(titles(),['Alpha digest','Delta digest','Charlie digest'],'later title key separates equal creation times');
+ const first=d.querySelector('#actions .timeline-item');
+ first.querySelector('.timeline-open').click();await settle();
+ assert.equal(d.querySelector('main').dataset.mobileScreen,'action');assert.equal(d.getElementById('editor').hidden,false);
+ d.getElementById('backToList').click();await settle();
+ assert.equal(d.querySelector('main').dataset.mobileScreen,'list');
+ assert.equal(d.activeElement.dataset.focusKey,'select:'+alpha.id);
+});

@@ -18,6 +18,13 @@ export function itemType(value: unknown): ItemType {
   return value;
 }
 
+/** `list` is the default and is normalized to no member; only `timeline` is stored. */
+export function perspectiveView(value: unknown): 'timeline' | undefined {
+  if (value === undefined || value === 'list') return undefined;
+  if (value === 'timeline') return 'timeline';
+  return fail('invalid_input', 'Perspective view must be list or timeline.');
+}
+
 function status(value: unknown): ItemStatus {
   if (value === 'active' || value === 'on-hold' || value === 'completed' || value === 'dropped') return value;
   return fail('invalid_input', 'Invalid Item status.');
@@ -192,7 +199,7 @@ function setTag(snapshot: ItemSnapshot, input: Record<string, unknown>, context:
 }
 
 function putPerspective(snapshot: ItemSnapshot, input: Record<string, unknown>, context: ItemTransitionContext): readonly ItemDelta[] {
-  exact(input, ['kind', 'id', 'name', 'description', 'type', 'query']);
+  exact(input, ['kind', 'id', 'name', 'description', 'type', 'query', 'view']);
   const key = id(input.id);
   const before = snapshot.perspectives.find(row => row.definition.id === key) ?? null;
   const name = supplied(input, 'name', catalogName, before?.definition.name ?? '');
@@ -201,9 +208,17 @@ function putPerspective(snapshot: ItemSnapshot, input: Record<string, unknown>, 
     id: key, name, description: supplied(input, 'description', description, before?.definition.description ?? ''),
     revision: context.revision, created_at: before?.definition.created_at ?? context.now, updated_at: context.now,
   };
-  const query = supplied(input, 'query', normalizePerspectiveQuery, before ? perspectiveQuery(before.definition) : {});
-  const definition: Perspective = { ...base, definition_version: 2, query };
-  const after = { definition, type: supplied(input, 'type', value => value === null ? null : itemType(value), before?.type ?? null) };
+  const definition: Perspective = Object.hasOwn(input, 'query') || !before
+    ? { ...base, definition_version: 2, query: supplied(input, 'query', normalizePerspectiveQuery, before ? perspectiveQuery(before.definition) : {}) }
+    : before.definition.definition_version === 1
+      ? { ...base, definition_version: 1, filter: structuredClone(before.definition.filter) }
+      : { ...base, definition_version: 2, query: structuredClone(before.definition.query) };
+  const view = Object.hasOwn(input, 'view') ? perspectiveView(input.view) : before?.view;
+  const after: ItemPerspective = {
+    definition,
+    type: supplied(input, 'type', value => value === null ? null : itemType(value), before?.type ?? null),
+    ...(view === 'timeline' ? { view: 'timeline' } : {}),
+  };
   return [{ table: 'perspectives', before, after }];
 }
 
@@ -240,7 +255,10 @@ export function validateItemSnapshot(snapshot: ItemSnapshot) {
     if (!items.has(row.item_id)) fail('invalid_graph', 'A Comment still refers to the removed record.');
   }
   const refs = { memberships: snapshot.items, tags: snapshot.tags };
-  for (const view of snapshot.perspectives) validatePerspectiveQueryReferences(refs, perspectiveQuery(view.definition));
+  for (const view of snapshot.perspectives) {
+    if (view.view !== undefined && view.view !== 'timeline') fail('invalid_state', 'Stored Perspective view is invalid.');
+    validatePerspectiveQueryReferences(refs, perspectiveQuery(view.definition));
+  }
 }
 
 function mutate<T>(rows: readonly T[], change: { before: T | null; after: T | null }, key: (row: T) => string) {

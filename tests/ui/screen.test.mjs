@@ -32,6 +32,16 @@ test('mobile detail transitions retain list anchor and focus for Action and cata
  screen.dispose();dom.window.close();
 });
 
+test('mobile Back restores focus to a timeline item open control',async()=>{
+ const dom=new JSDOM('<main><header></header><div class="workspace"><div class="list-panel" tabindex="0"><div data-occurrence-key="row-1"><button class="timeline-open">Reading</button></div></div><div class="detail-content" id="detail"></div></div></main>',{pretendToBeVisual:true});
+ const {document,window}=dom.window,root=document.querySelector('main'),list=document.querySelector('.list-panel'),detail=document.getElementById('detail'),open=document.querySelector('.timeline-open');
+ const screen=installScreen(document,window,{root,listScroller:list,detailScrollers:[detail]});
+ screen.apply({mode:'mobile',page:'list'});screen.apply({mode:'mobile',page:'action'},'row-1');
+ screen.apply({mode:'mobile',page:'list'});await new Promise(resolve=>window.requestAnimationFrame(()=>resolve()));
+ assert.equal(document.activeElement,open);
+ screen.dispose();dom.window.close();
+});
+
 test('wide projection removes the mobile page marker and does not capture or reset split panes',()=>{
  const dom=new JSDOM('<main><div class="list-panel"></div><div class="detail-content" id="detail"></div></main>');
  const {document,window}=dom.window,root=document.querySelector('main'),list=document.querySelector('.list-panel'),detail=document.getElementById('detail');

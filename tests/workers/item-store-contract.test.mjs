@@ -174,7 +174,9 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
     assert.deepEqual(catalog.assignments, [{ item_id: key(2), tag_id: key(3), revision: 1 }]);
     const matches = await invoke('query_item_perspective', { type: 'action', query: view });
     assert.deepEqual(matches.items.map(row => row.id), [key(2)]);
-    assert.deepEqual(matches, await invoke('query_item_perspective', { id: key(4) }));
+    const saved = await invoke('query_item_perspective', { id: key(4) });
+    assert.deepEqual([matches.items, matches.revision, matches.evaluated_at], [saved.items, saved.revision, saved.evaluated_at]);
+    assert.equal(saved.perspective.definition.id, key(4));
     assert.deepEqual((await invoke('query_item_perspective', { query: {
       where: { not: view.where }, order_by: [{ field: 'title', direction: 'desc' }],
     } })).items.map(row => row.id), [key(1)]);

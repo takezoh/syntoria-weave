@@ -32,7 +32,12 @@ export function fixtureChanges(state) {
   for (const action of state.actions ?? []) changes.push({table: 'items', before: null, after: itemRow(action, 'action')});
   for (const tag of state.tags ?? []) changes.push({table: 'tags', before: null, after: {id: tag.id, name: tag.name, description: tag.description ?? '', parent_id: tag.parent_id ?? null, order: tag.order ?? 0, revision: tag.revision ?? 1, created_at: tag.created_at ?? at, updated_at: tag.updated_at ?? at}});
   for (const action of state.actions ?? []) for (const tag of action.tags ?? []) changes.push({table: 'assignments', before: null, after: {item_id: action.id, tag_id: tag.id, revision: 1}});
-  for (const perspective of state.perspectives ?? []) changes.push({table: 'perspectives', before: null, after: {type: null, definition: {description: '', ...withoutOrder(perspective)}}});
+  for (const perspective of state.perspectives ?? []) {
+    const { view, ...definition } = withoutOrder(perspective);
+    changes.push({table: 'perspectives', before: null, after: {
+      type: null, definition: {description: '', ...definition}, ...(view === 'timeline' ? {view: 'timeline'} : {}),
+    }});
+  }
   return changes;
 }
 

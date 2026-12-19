@@ -7,7 +7,7 @@ import {createCatalogDraftModel} from './model/catalog-drafts';
 import {createDateInputModel} from './model/date-input';
 import {createMovementModel} from './model/movement';
 import {createAutosaveModel} from './model/autosave';
-import {createRichTextModel} from './model/rich-text';
+import {createRichTextCache,createRichTextModel} from './model/rich-text';
 import {createUiController} from './application/controller';
 import {createDiscardingEffects} from './effects/verification';
 import {mutationBlocked,completionBlocked,hasUnsavedChanges,editorSelection} from './model/controls';
@@ -46,7 +46,7 @@ const navigation=createNavigationModel(),catalogTree=createCatalogTreeModel();
 const model={
  transient:createTransientModel(),treeDrop:createTreeDropModel(),picker:createPickerModel(),
  catalogTree,catalogDrafts:createCatalogDraftModel(),dateInput:createDateInputModel(),outline:createOutlineModel(navigation,catalogTree),
- movement:createMovementModel(),autosave:createAutosaveModel(),richText:createRichTextModel(),createdActionId,displayTitle,formatTimestamp,navigation,
+ movement:createMovementModel(),autosave:createAutosaveModel(),richText:createRichTextModel(),timelineText:createRichTextCache(),createdActionId,displayTitle,formatTimestamp,navigation,
  errorMessage,warningMessage,actionDepth,reviewChangeSummary,iconSvg,visibleActions,scopeTitle,mergeHostContext,
  editorSelection,acknowledgeDraft,draftPayload,mutationBlocked,completionBlocked,hasUnsavedChanges,operationSucceeded,retainRequest,
  editDraft,discardDraft,mergeDrafts,
