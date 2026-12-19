@@ -61,6 +61,7 @@ test('malformed Perspective variants and queries cannot replace a confirmed snap
  });
  const confirmed=f.controller.state.data;f.controller.editDraft('a',{title:'unsaved proposal'});const draft=f.controller.state.drafts.a;
  for(const perspective of invalidPerspectives){assert.equal(f.controller.accept({...f.snapshot,revision:2,perspectives:[{type:null,definition:perspective}]}),false);assert.equal(f.controller.state.data,confirmed);assert.equal(f.controller.state.drafts.a,draft);}
+ for(const view of ['list','grid',1]){assert.equal(f.controller.accept({...f.snapshot,revision:2,perspectives:[{type:null,view,definition:{id:'saved-view',name:'View',description:'',definition_version:2,query:{}}}]}),false,'only stored timeline is valid');assert.equal(f.controller.state.data,confirmed);assert.equal(f.controller.state.drafts.a,draft);}
  await f.controller.add('uncertain');const retained=f.controller.state.unknown;assert.ok(retained);assert.deepEqual(retained.args,{schemaVersion:2,operationId:'id-1',expectedRevision:1,kind:'add',payload:{title:'uncertain'}});
  await f.controller.check();assert.equal(f.controller.state.unknown,retained);assert.equal(f.controller.state.data,confirmed);assert.equal(f.controller.state.drafts.a,draft);assert.equal(f.controller.state.drafts.a.title,'unsaved proposal');assert.equal(f.controller.state.recoveryRequired,true);
 });

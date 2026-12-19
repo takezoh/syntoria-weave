@@ -69,8 +69,9 @@ export type RowBadgeTone='attention'|'accent'|'muted';
 export interface RowBadge {text:string;icon?:string;tone?:RowBadgeTone;iconOnly?:boolean;prefix?:string}
 export interface ProjectedActionRow {title:string;accessibleTitle:string;badges:RowBadge[];signature:string;batchSelected:boolean;active:boolean}
 
-export function projectActionRow(input:{entry:{key:string;level:number;parentKey?:string|null;catalogId?:string|null};action:UiActionRow;actions:readonly UiActionRow[];draft?:Draft;tree:boolean;flat?:boolean;visibleActionIds:readonly string[];batchSelected:boolean;active:boolean;formattedDue:string}):ProjectedActionRow {
- const {entry,action,actions,draft}=input,parentVisible=Boolean(action.parent_id&&input.visibleActionIds.includes(action.parent_id)),parent=input.flat?actions.find(row=>row.id===action.parent_id):parentVisible?undefined:actions.find(row=>row.id===action.parent_id),badges:ProjectedActionRow['badges']=[];
+type ActionAttentionInput=Readonly<{entry:{key:string;level:number;parentKey?:string|null;catalogId?:string|null};action:UiActionRow;actions:readonly UiActionRow[];tree:boolean;flat?:boolean;visibleActionIds:readonly string[];formattedDue:string}>;
+function actionAttention(input:ActionAttentionInput) {
+ const {entry,action,actions}=input,parentVisible=Boolean(action.parent_id&&input.visibleActionIds.includes(action.parent_id)),parent=input.flat?actions.find(row=>row.id===action.parent_id):parentVisible?undefined:actions.find(row=>row.id===action.parent_id),badges:RowBadge[]=[];
  const parentListed=input.tree?Boolean(action.parent_id&&entry.parentKey?.endsWith(':action:'+action.parent_id)):!input.flat&&parentVisible;
  if(action.status==='on-hold')badges.push({text:'Waiting',icon:'waiting',iconOnly:true});
  if(action.status==='dropped')badges.push({text:'Dropped',icon:'cancelled',iconOnly:true});
@@ -79,6 +80,16 @@ export function projectActionRow(input:{entry:{key:string;level:number;parentKey
  if(action.due_at)badges.push({text:input.formattedDue,icon:'calendar',prefix:'Deadline '});
  if(action.parent_id&&!parentListed&&parent?.title)badges.push({text:'In '+displayTitle(parent.title),tone:'muted'});
  if(action.project_path)badges.push({text:action.project_path,tone:'muted'});
+ return {badges,parentVisible,parent};
+}
+
+/** The row's lifecycle, Defer, deadline, parent and Project attention, shared with Timeline items. */
+export function projectActionAttention(input:ActionAttentionInput):RowBadge[] {
+ return actionAttention(input).badges;
+}
+
+export function projectActionRow(input:{entry:{key:string;level:number;parentKey?:string|null;catalogId?:string|null};action:UiActionRow;actions:readonly UiActionRow[];draft?:Draft;tree:boolean;flat?:boolean;visibleActionIds:readonly string[];batchSelected:boolean;active:boolean;formattedDue:string}):ProjectedActionRow {
+ const {entry,action,draft}=input,{badges,parentVisible,parent}=actionAttention(input);
  if(action.tags?.length)badges.push({text:action.tags.map(tag=>tag.path||tag.name||'').filter(Boolean).join(', '),tone:'muted'});
  return {title:displayTitle(draft?.title??action.title),accessibleTitle:displayTitle(action.title),badges,signature:JSON.stringify([entry.key,entry.level,input.tree,input.flat,action.id,action.title,action.status,action.parent_id,action.flagged,entry.parentKey??null,parentVisible,parent?.title||'',action.defer_reasons,action.due_at,input.formattedDue,action.project_path,action.tags,draft?.title,input.batchSelected,input.active]),batchSelected:input.batchSelected,active:input.active};
 }

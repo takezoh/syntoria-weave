@@ -267,3 +267,36 @@ test('document title names the view only', () => {
   assert.equal(documentTitle(' Work '), 'Work');
   assert.equal(documentTitle('  '), 'Actions');
 });
+
+test('a saved timeline perspective presents the shared order and summary without changing list perspectives', async () => {
+  const scope = { field: 'status', op: 'in', values: ['active', 'on-hold', 'completed', 'dropped'] };
+  const reading = savedView({ id: id(40), name: 'Reading', view: 'timeline', definition_version: 2,
+    query: { where: scope, order_by: [{ field: 'created_at', direction: 'desc' }, { field: 'title', direction: 'asc' }] } });
+  const state = fixture({ perspectives: [reading] });
+  const { call } = await createItemUiCall(state);
+  const snapshot = await call('read_items');
+  const presented = model.present(snapshot, { ...model.initial(), view: 'perspective', perspectiveId: reading.id });
+  assert.equal(presented.timeline, 'created_at');
+  assert.match(presented.summary, /View: reading Timeline/);
+  assert.deepEqual(ids(presented.actions), ids(actionRows(evaluateItemPerspective(oracle(state), { definition: reading, type: null }, NOW))));
+  const titled = savedView({ id: id(41), name: 'By title', view: 'timeline', definition_version: 2,
+    query: { where: scope, order_by: [{ field: 'title', direction: 'asc' }] } });
+  const titleState = fixture({ perspectives: [titled] });
+  const titleSnapshot = await (await createItemUiCall(titleState)).call('read_items');
+  const titlePresented = model.present(titleSnapshot, { ...model.initial(), view: 'perspective', perspectiveId: titled.id });
+  assert.equal(titlePresented.timeline, 'created_at', 'a non-date leading key falls back to creation time for labels');
+  assert.deepEqual(ids(titlePresented.actions), ids(actionRows(evaluateItemPerspective(oracle(titleState), { definition: titled, type: null }, NOW))));
+  const due = savedView({ id: id(42), name: 'By due', view: 'timeline', definition_version: 2,
+    query: { where: scope, order_by: [{ field: 'due_at', direction: 'asc' }] } });
+  const dueState = fixture({ perspectives: [due] });
+  const dueSnapshot = await (await createItemUiCall(dueState)).call('read_items');
+  assert.equal(model.present(dueSnapshot, { ...model.initial(), view: 'perspective', perspectiveId: due.id }).timeline, 'due_at');
+  const plain = savedView({ id: id(43), name: 'Plain', definition_version: 2,
+    query: { where: scope, order_by: [{ field: 'created_at', direction: 'desc' }, { field: 'title', direction: 'asc' }] } });
+  const plainState = fixture({ perspectives: [plain] });
+  const plainSnapshot = await (await createItemUiCall(plainState)).call('read_items');
+  const plainPresented = model.present(plainSnapshot, { ...model.initial(), view: 'perspective', perspectiveId: plain.id });
+  assert.equal(plainPresented.timeline, null);
+  assert.doesNotMatch(plainPresented.summary, /View:/);
+  assert.deepEqual(ids(plainPresented.actions), ids(presented.actions), 'a list keeps the same saved order without becoming a Timeline');
+});
