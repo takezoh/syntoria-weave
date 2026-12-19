@@ -30,6 +30,19 @@ function fixture(t, create) {
   return { ...result, invoke, apply, undo };
 }
 
+async function seedV1(f) {
+  const definition = { id: key(1), name: 'Legacy', description: 'Original', revision: 1, created_at: now, updated_at: now,
+    definition_version: 1, filter: { statuses: ['active'] } };
+  const perspective = { type: null, definition };
+  await f.store.commit({
+    expected: await f.store.head(),
+    stored: { payload: JSON.stringify({ name: 'seedV1' }), receipt: {
+      operation_id: key(900), revision: 1, actor: credential.actor, committed_at: now, undo_of: null,
+      changes: [{ table: 'perspectives', before: null, after: perspective }],
+    } },
+  });
+}
+
 function d1(t) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
@@ -87,6 +100,38 @@ for (const [label, create] of [['Fake Item store', () => createFakeItemStore()],
     assert.equal(Object.hasOwn(viewOnly.changes[0].after, 'view'), false);
     assert.equal(viewOnly.changes[0].after.definition.name, 'Renamed');
     await assert.rejects(f.apply(14, 4, { kind: 'put_perspective', id: key(1), view: 'grid' }), { code: 'invalid_input' });
+  });
+
+  test(`${label}: metadata-only and view-only edits keep a v1 perspective definition and query edits upgrade it`, async t => {
+    const f = fixture(t, create);
+    await seedV1(f);
+    const metadata = await f.apply(10, 1, { kind: 'put_perspective', id: key(1), name: 'Renamed', description: 'Updated context' });
+    const renamed = metadata.changes[0].after;
+    assert.equal(renamed.definition.definition_version, 1, 'metadata-only edits preserve v1');
+    assert.deepEqual(renamed.definition.filter, { statuses: ['active'] });
+    assert.equal(Object.hasOwn(renamed.definition, 'query'), false);
+    assert.equal(Object.hasOwn(renamed, 'view'), false);
+    const viewOnly = await f.apply(11, 2, { kind: 'put_perspective', id: key(1), view: 'timeline' });
+    assert.equal(viewOnly.changes[0].after.definition.definition_version, 1, 'view-only edits preserve v1');
+    assert.deepEqual(viewOnly.changes[0].after.definition.filter, { statuses: ['active'] });
+    assert.equal(Object.hasOwn(viewOnly.changes[0].after.definition, 'query'), false);
+    assert.equal(viewOnly.changes[0].after.view, 'timeline');
+    if (f.sqlite) {
+      const row = f.sqlite.prepare('SELECT view, body FROM perspectives WHERE id=?').get(key(1));
+      assert.equal(row.view, 'timeline');
+      const body = JSON.parse(row.body);
+      assert.equal(body.definition.definition_version, 1);
+      assert.deepEqual(body.definition.filter, { statuses: ['active'] });
+      assert.equal(Object.hasOwn(body, 'view'), false);
+    }
+    const cleared = await f.apply(12, 3, { kind: 'put_perspective', id: key(1), view: 'list' });
+    assert.equal(cleared.changes[0].after.definition.definition_version, 1, 'clearing view preserves v1');
+    assert.equal(Object.hasOwn(cleared.changes[0].after, 'view'), false);
+    const upgraded = await f.apply(13, 4, { kind: 'put_perspective', id: key(1), query: { where: { field: 'status', op: 'eq', value: 'active' } } });
+    assert.equal(upgraded.changes[0].after.definition.definition_version, 2, 'query edits upgrade v1 to v2');
+    assert.deepEqual(upgraded.changes[0].after.definition.query, { where: { field: 'status', op: 'eq', value: 'active' } });
+    assert.equal(Object.hasOwn(upgraded.changes[0].after.definition, 'filter'), false);
+    assert.equal(Object.hasOwn(upgraded.changes[0].after, 'view'), false);
   });
 
   test(`${label}: view writes replay identically and reject a different view under the same operation ID`, async t => {

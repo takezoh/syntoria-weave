@@ -24,6 +24,8 @@ test('Item MCP schemas and instructions publish the perspective view and written
   assert.match(put.description, /default/);
   assert.match(put.description, /time line|timeline/i);
   assert.match(put.description, /view-only edit is complete/);
+  assert.match(put.description, /Only an edit that supplies query/);
+  assert.match(put.description, /keep the current definition version/);
   const batchPut = apply.inputSchema.properties.changes.items.oneOf.find(schema => schema.properties.kind.const === 'put_perspective');
   assert.deepEqual(batchPut.properties.view.enum, ['list', 'timeline']);
 
@@ -37,7 +39,7 @@ test('Item MCP schemas and instructions publish the perspective view and written
   assert.match(query.description, /written order/);
   assert.match(query.description, /without re-sorting by date/);
   const viewOutput = query.outputSchema.oneOf[0];
-  assert.deepEqual(viewOutput.properties.view.enum, ['list', 'timeline']);
+  assert.equal(Object.hasOwn(viewOutput.properties, 'view'), false, 'view is reported once through perspective.view');
   assert.deepEqual(viewOutput.properties.perspective.properties.view.enum, ['list', 'timeline']);
   assert.deepEqual(viewOutput.required, ['items', 'revision', 'evaluated_at']);
   assert.match(query.inputSchema.properties.query.description, /written order/);
@@ -68,7 +70,7 @@ test('Item MCP put_perspective view round-trips through preview, list, query and
   assert.equal(listed.perspectives[0].view, 'timeline');
   const queried = await call('query_item_perspective', { id: key(1), at: now });
   assert.equal(queried.perspective.view, 'timeline');
-  assert.equal(queried.view, 'timeline');
+  assert.equal(Object.hasOwn(queried, 'view'), false, 'the saved perspective is the single place reporting view');
   assert.deepEqual(queried.perspective.definition.query.order_by, [{ field: 'created_at', direction: 'desc', nulls: 'last' }]);
   const preview = await call('preview_item_change', {
     schemaVersion: 2, expected_revision: 1, change: { kind: 'put_perspective', id: key(1), view: 'list' },

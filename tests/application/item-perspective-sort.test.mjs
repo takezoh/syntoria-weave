@@ -74,7 +74,7 @@ test('multi-key order_by applies in the written order through query_item_perspec
   assert.deepEqual(queried.items.map(row => row.id), [alpha, firstTwin, twin, delta, older],
     'created_at desc ties decide first, title asc separates them, and Action ID breaks the remaining twin tie');
   assert.equal(queried.perspective.view, 'timeline');
-  assert.equal(queried.view, 'timeline');
+  assert.equal(Object.hasOwn(queried, 'view'), false, 'view is reported once through the saved perspective');
   assert.deepEqual(queried.perspective.definition.query.order_by, [
     { field: 'created_at', direction: 'desc', nulls: 'last' },
     { field: 'title', direction: 'asc', nulls: 'last' },

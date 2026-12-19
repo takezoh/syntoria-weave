@@ -4,7 +4,7 @@ Use this procedure for the one-owner Web and Bot deployment. Confirm the operati
 
 ## Prepare versions for the existing entrances
 
-1. Build and check the candidate with Node 24 and pinned pnpm. Record the source commit, Worker entry hash, and asset hashes. Record the current deployment, exact serving version, and Custom Domain on each existing Worker, with the Web and Bot Access apps and audiences. Confirm these Workers have no other routes or triggers that need to stay on the legacy implementation. Keep the same public URLs and assignments. Render the two version configs from the private input, using both existing Worker names, the same fresh dedicated D1, the final origins, and the existing issuer and audiences. Allocate that D1 explicitly and apply through migration 0007. Upload one version to each Worker while both old versions still serve.
+1. Build and check the candidate with Node 24 and pinned pnpm. Record the source commit, Worker entry hash, and asset hashes. Record the current deployment, exact serving version, and Custom Domain on each existing Worker, with the Web and Bot Access apps and audiences. Confirm these Workers have no other routes or triggers that need to stay on the legacy implementation. Keep the same public URLs and assignments. Render the two version configs from the private input, using both existing Worker names, the same fresh dedicated D1, the final origins, and the existing issuer and audiences. Allocate that D1 explicitly and apply through migration 0009. Upload one version to each Worker while both old versions still serve.
 
    ```sh
    pnpm render:worker-config "$PRIVATE_INPUT"
@@ -137,5 +137,7 @@ Use this procedure for the one-owner Web and Bot deployment. Confirm the operati
    ```
 
    For `hold`, preserve D1, the active epoch, the receipts and the delivery records. Reconcile a possibly committed operation and use a forward repair or a separately verified D1 recovery. A route change alone cannot move new D1 writes back into PostgreSQL. The old resources stay available for verification and controlled rollback. Retire them under separate approval.
+
+   Migration 0009 may remain after rolling back to the previous Worker version: the column does not block that version. During the rollback period old-Worker perspective edits do not update `view` and their receipts omit it, so Undo of such an edit after returning to the new Worker can return `undo_conflict`; the conflict is safe.
 
 The operator needs authorized source export and target D1 credentials, read access to both Worker configurations, deployment and Preview inventories, and their zone routes. Version upload, deployment and restoration need separate authority. Confirm the approved Bot service credential and whether its existing Access app needs a separately approved policy change. Confirm the stopped-write and delivery procedure, outage, and restore owner. The Cloudflare management adapter has local coverage with synthetic API responses. Actual version upload, deployment, recovery, and Access acceptance need hosted verification.

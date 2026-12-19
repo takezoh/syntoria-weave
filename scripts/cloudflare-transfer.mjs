@@ -210,9 +210,12 @@ export function convertLegacy(transfer, manifest, { epoch, at }) {
     user_id: user, id: row.id, parent_id: row.parent_id, title_key: JSON.stringify(row.name), revision: row.revision, body: canonical(row),
   });
   for (const row of snapshot.assignments) tables.tag_assignments.push({ user_id: user, ...row });
-  for (const view of snapshot.perspectives) tables.perspectives.push({
-    user_id: user, id: view.definition.id, revision: view.definition.revision, body: canonical(view), view: view.view ?? null,
-  });
+  for (const perspective of snapshot.perspectives) {
+    const { view: perspectiveView, ...body } = perspective;
+    tables.perspectives.push({
+      user_id: user, id: perspective.definition.id, revision: perspective.definition.revision, body: canonical(body), view: perspectiveView ?? null,
+    });
+  }
   const legacy = {
     revision: head, actions: snapshot.items.filter(item => item.type === 'action'),
     projects: snapshot.items.filter(item => item.type === 'project').map(item => ({ ...item, name: item.title })),

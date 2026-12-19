@@ -77,7 +77,7 @@ const change = variant(putItem,
     id: uuid, name, description, type: optionalItemType, query,
     view: { ...perspectiveView, description: perspectiveViewDescription },
   }, ['id']),
-    description: 'Create a View with a name, or edit an existing one by id. query replaces the definition with a version 2 query. view is list (the default, stored as no member) or timeline; omitting view on edit preserves it and list clears it, and a view-only edit is complete.' },
+    description: 'Create a View with a name, or edit an existing one by id. Only an edit that supplies query replaces the definition with a version 2 query and upgrades a v1 definition; metadata-only and view-only edits keep the current definition version and filter or query. view is list (the default, stored as no member) or timeline; omitting view on edit preserves it and list clears it, and a view-only edit is complete.' },
   operation('remove_tag', { id: uuid }, ['id']),
   operation('remove_perspective', { id: uuid }, ['id']),
 );
@@ -132,7 +132,7 @@ export const results = {
   commentList: objectSchema({ comments: array(comment), next_id: optionalId }),
   tags: objectSchema({ tags: array(tag), assignments: array(assignment), revision: count }),
   perspectives: objectSchema({ perspectives: array(perspective) }),
-  view: objectSchema({ items: array(viewItem), revision: count, evaluated_at: timestamp, perspective, view: perspectiveView },
+  view: objectSchema({ items: array(viewItem), revision: count, evaluated_at: timestamp, perspective },
     ['items', 'revision', 'evaluated_at']),
   feed: objectSchema({ changes: array(receipt), has_more: boolean, through_revision: count, next_cursor: text }),
   operation: variant(

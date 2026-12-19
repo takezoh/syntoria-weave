@@ -93,7 +93,7 @@ User prompts / consumer LLM / caller-side scheduler
 | Structured data, deterministic queries and transitions, ownership, revisions, replay and Undo | Weave |
 | Direct inspection/correction and retained unsaved proposals | Weave shared UI |
 
-Saved perspectives are deterministic user-scoped queries with an optional list or reading Timeline view. Consumers retrieve the persisted v1 filter or v2 query, and any saved view, through the current perspective read tools and decide how the result fits their own context. The shared UI evaluates a saved definition against the confirmed snapshot and shows its condition and ordering summary; a timeline perspective renders the same matches in the saved order as a reading Timeline. It does not provide a query or view editor or choose a management method.
+Saved perspectives are deterministic user-scoped queries. Consumers retrieve the persisted v1 filter or v2 query through list_perspectives/query_perspective and decide how the result fits their own context. The shared UI evaluates a saved definition against the confirmed snapshot and shows its condition and ordering summary; it does not provide a query editor or choose a management method.
 
 Weave needs no dedicated connector to each agent or source for these workflows. A caller composes its available tools with Weave operations. Weave does not guarantee the caller has access, is configured, runs at a chosen time or makes correct semantic decisions.
 

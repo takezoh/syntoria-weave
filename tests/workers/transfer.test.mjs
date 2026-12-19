@@ -72,6 +72,7 @@ test('a real v10 synthetic Postgres export converts, reads back and restores wit
   assert.equal(permutedConversion.projectionSha256, converted.projectionSha256);
   assert.deepEqual(createBackup(permutedConversion.tables).manifest, originalBackup.manifest);
   assert.deepEqual(converted.tables.perspectives.map(row => JSON.parse(row.body).type), ['action', 'action']);
+  assert(converted.tables.perspectives.every(row => row.view === null && Object.hasOwn(JSON.parse(row.body), 'view') === false), 'converted bodies keep no view member');
   assert.deepEqual(converted.tables.perspectives.map(row => JSON.parse(row.body).definition.definition_version), [2, 2]);
   assert.deepEqual(JSON.parse(converted.tables.perspectives.find(row => row.id === view).body).definition.query,
     { where: { and: [{ field: 'project_id', op: 'eq', value: project, include_descendants: false }] } });
