@@ -52,6 +52,12 @@ function showState(text:string,mode:'login'|'retry'|'authenticated'|'recovery'='
  logoutButton.hidden=mode!=='authenticated'&&mode!=='recovery';
 }
 
+/** The Item Worker answers a failed call with `{error:{code,message}}`; any other body leaves the outcome unknown. */
+function failureOf(data:unknown):{code:string;message?:string}{
+ const detail=(data as {error?:{code?:unknown;message?:unknown}}|null)?.error;
+ return {code:typeof detail?.code==='string'&&detail.code?detail.code:'outcome_unknown',...(typeof detail?.message==='string'?{message:detail.message}:{})};
+}
+
 function sessionUrl(){return new URL('/api/session',runtime!.apiOrigin);}
 function itemsUrl(){return new URL('/api/items',runtime!.apiOrigin);}
 function gateUrl(path:string){return new URL(path,runtime!.gateOrigin);}
@@ -146,8 +152,8 @@ window.addEventListener('message',async event=>{
    else{
     try{
      const response=await fetch(itemsUrl(),{method:'POST',cache:'no-store',credentials:'include',mode:'cors',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf_token},body:JSON.stringify(call.params)});
-     const data=await response.json() as {error?:string;message?:string};
-     result=response.ok?{structuredContent:data}:{isError:true,structuredContent:{error:{code:data.error??'outcome_unknown',message:data.message}}};
+     const data=await response.json() as unknown;
+     result=response.ok?{structuredContent:data}:{isError:true,structuredContent:{error:failureOf(data)}};
      if(response.status===401){session=null;blocked=true;showState('A different account or expired session was detected. Your proposal and exact request are retained. Sign out this device, then sign back into the original account.','recovery');}
      else if(response.status===503){session=null;blocked=true;showState('Authorization is unavailable. Your proposal and exact request are retained. Try again shortly.','retry');}
     }catch{result={isError:true,structuredContent:{error:{code:'outcome_unknown',message:'Retain the exact request and check its result.'}}};}

@@ -111,6 +111,18 @@ test('the Worker binds Access subjects to a channel and blocks browser writes wi
   assert.equal((await request('/api/items', { headers, body })).status, 403);
   assert.equal((await request('/api/items', { headers: { ...headers, origin: 'https://attacker.example.test', 'x-csrf-token': csrf_token }, body })).status, 403);
   assert.equal((await request('/api/items', { headers: { ...headers, origin, 'x-csrf-token': csrf_token }, body })).status, 200);
+  // The browser relay forwards this body's error.code to the workspace, which branches on it (for example a stale change cursor).
+  const failed = await request('/api/items', { headers: { ...headers, origin, 'x-csrf-token': csrf_token }, body: { name: 'get_changes', arguments: { cursor: 'not-a-cursor' } } });
+  assert.equal(failed.status >= 400 && failed.status < 500, true);
+  const failure = (await failed.json()).error;
+  assert.equal(typeof failure.code, 'string');
+  assert.equal(typeof failure.message, 'string');
+  // A stale write over /api/items answers 409 with the same structured body; the workspace refreshes on this code.
+  const stale = await request('/api/items', { headers: { ...headers, origin, 'x-csrf-token': csrf_token }, body: { ...body, arguments: { ...body.arguments, operation_id: '99999999-9999-4999-8999-999999999999' } } });
+  assert.equal(stale.status, 409);
+  const conflict = (await stale.json()).error;
+  assert.equal(conflict.code, 'revision_conflict');
+  assert.equal(typeof conflict.message, 'string');
 });
 
 test('the Worker shares Item writes across web and MCP with replay, stale rejection and one authorized Bot', async t => {
