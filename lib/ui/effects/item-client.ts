@@ -95,40 +95,48 @@ export function createItemToolClient(host: HostPort, ready: Promise<unknown>, pr
     }
   }
 
-  /** Cached per head revision: the retained receipts oldest first, read through the forward-only change cursor. */
-  let history: {head: number; receipts: ItemFeedReceipt[]} | null = null;
+  /** Cached per head revision and epoch scope: the retained receipts oldest first, read through the forward-only change cursor. */
+  let history: {head: number; scope: string; receipts: ItemFeedReceipt[]} | null = null;
+  /** The retained start last reported for this store scope; refreshed on first use or cursor reset. */
+  let retainedStart: {scope: string; oldest: number} | null = null;
 
   async function readHistory(): Promise<{head: number; receipts: ItemFeedReceipt[]}> {
-    const head = lastHead ?? await item('list_items', {limit: 1}) as {revision: number; change_cursor: string};
-    if (history?.head === head.revision) return history;
-    const scope = decodeChangeCursor(head.change_cursor).scope;
-    const through = head.revision;
-    // A start position is valid when it is not older than the retained window; validity only grows with position.
-    const readsFrom = async (position: number): Promise<boolean> => {
+    for (let attempt = 0; ; attempt++) {
+      const head = attempt === 0
+        ? lastHead ?? await item('list_items', {limit: 1}) as {revision: number; change_cursor: string}
+        : await item('list_items', {limit: 1}) as {revision: number; change_cursor: string};
+      const scope = decodeChangeCursor(head.change_cursor).scope;
+      if (history?.head === head.revision && history.scope === scope) return history;
+      const through = head.revision;
       try {
-        await item('get_changes', {cursor: encodeChangeCursor(scope, position, through), limit: 1});
-        return true;
+        let known = retainedStart?.scope === scope ? retainedStart : null;
+        if (known === null) {
+          // The server reports the retained start on a head-position read, so no cursor probe can be older than the window.
+          const probe = await item('get_changes', {cursor: head.change_cursor, limit: 1}) as ItemChangesPage;
+          if (typeof probe.oldest_revision !== 'number') {
+            history = {head: through, scope, receipts: []};
+            return history;
+          }
+          known = retainedStart = {scope, oldest: probe.oldest_revision};
+        }
+        const receipts: ItemFeedReceipt[] = [];
+        let cursor = encodeChangeCursor(scope, known.oldest - 1, through);
+        for (;;) {
+          const page = await item('get_changes', {cursor, limit: HISTORY_PAGE}) as ItemChangesPage;
+          receipts.push(...page.changes);
+          retainedStart = typeof page.oldest_revision === 'number' ? {scope, oldest: page.oldest_revision} : null;
+          if (!page.has_more) break;
+          cursor = page.next_cursor;
+        }
+        history = {head: through, scope, receipts};
+        return history;
       } catch (error) {
-        if ((error as {code?: string}).code === 'cursor_reset_required') return false;
-        throw error;
+        if ((error as {code?: string}).code !== 'cursor_reset_required' || attempt >= 1) throw error;
+        // The retained window or store epoch moved; reread the head and its start once.
+        retainedStart = null;
+        history = null;
       }
-    };
-    let low = 0;
-    let high = through;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (await readsFrom(middle)) high = middle; else low = middle + 1;
     }
-    const receipts: ItemFeedReceipt[] = [];
-    let cursor = encodeChangeCursor(scope, low, through);
-    for (;;) {
-      const page = await item('get_changes', {cursor, limit: HISTORY_PAGE}) as ItemChangesPage;
-      receipts.push(...page.changes);
-      if (!page.has_more) break;
-      cursor = page.next_cursor;
-    }
-    history = {head: through, receipts};
-    return history;
   }
 
   async function snapshot(now: () => string, result: UiResult | null = null): Promise<UiSnapshot> {

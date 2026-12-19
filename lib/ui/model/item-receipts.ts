@@ -5,7 +5,7 @@ import type {UiPreview, UiResult} from './types';
 
 /** Pure mapping from committed Item receipts to the widget's result and change feed. No effects, no clock. */
 export type ItemOperationLookup = Readonly<{status: 'committed'; receipt: ItemReceipt} | {status: 'imported' | 'unknown'}>;
-export type ItemChangesPage = Readonly<{changes: readonly ItemFeedReceipt[]; has_more: boolean; next_cursor: string}>;
+export type ItemChangesPage = Readonly<{changes: readonly ItemFeedReceipt[]; oldest_revision: number | null; has_more: boolean; next_cursor: string}>;
 
 /** Undo availability the feed shows. The server decides the conflict and the feed reports it. */
 export type UndoStatus = 'available' | 'undone' | 'not_undoable' | 'conflict';
