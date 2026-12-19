@@ -3,9 +3,9 @@ import type { ActionStatus, PerspectiveFilter } from '../data/types';
 type Mutable<T> = { -readonly [Key in keyof T]: T[Key] };
 
 export class ActionError extends Error {
-  constructor(public code: string, message: string, public status = 400) { super(message); }
+  constructor(public code: string, message: string, public status = 400, public details: Readonly<Record<string, unknown>> = {}) { super(message); }
 }
-export function fail(code:string,message:string,status=400):never {throw new ActionError(code,message,status);}
+export function fail(code:string,message:string,status=400,details:Readonly<Record<string,unknown>>={}):never {throw new ActionError(code,message,status,details);}
 export function object(value:unknown):Record<string,unknown> {if(!value||typeof value!=='object'||Array.isArray(value))fail('invalid_input','入力の形式が不正です。');return value as Record<string,unknown>;}
 export function exact(o:Readonly<Record<string,unknown>>,keys:readonly string[]) {if(Object.keys(o).some(k=>!keys.includes(k)))fail('invalid_input','未知の入力項目があります。');}
 /** Catalog names follow the current required-name contract. */

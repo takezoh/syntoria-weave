@@ -125,7 +125,8 @@ export async function dispatchItemMcp(
       } catch (error) {
         const code = error instanceof ActionError ? error.code : 'unavailable';
         const message = error instanceof ActionError ? error.message : 'Service unavailable.';
-        return result({ isError: true, content: [{ type: 'text', text: code }], structuredContent: { error: { code, message } } });
+        const details = error instanceof ActionError ? error.details : {};
+        return result({ isError: true, content: [{ type: 'text', text: code }], structuredContent: { error: { code, message, ...details } } });
       }
     }
   }

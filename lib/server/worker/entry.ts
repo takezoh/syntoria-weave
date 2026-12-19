@@ -144,10 +144,11 @@ export function createItemWorker({ keys, now = () => new Date().toISOString(), s
         const status = error instanceof ActionError ? error.status : 503;
         const code = error instanceof ActionError ? error.code : 'unavailable';
         const message = error instanceof ActionError ? error.message : 'Service unavailable.';
+        const details = error instanceof ActionError ? error.details : {};
         const headers: Record<string, string> = {};
         if (mcp && status === 401) headers['www-authenticate'] = env.MCP_AUTHORIZATION_SERVER
           ? `Bearer resource_metadata="${allowed}/.well-known/oauth-protected-resource/mcp"` : 'Bearer';
-        return json({ error: { code, message } }, status, headers);
+        return json({ error: { code, message, ...details } }, status, headers);
       }
     },
   };

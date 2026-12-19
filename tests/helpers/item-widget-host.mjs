@@ -64,7 +64,7 @@ async function seed(state, after = 0, now = at) {
 /** Translates a thrown domain error into the widget's error result. */
 function errorResult(error) {
   if (!error || typeof error.code !== 'string') throw error;
-  return {isError: true, structuredContent: {error: {code: error.code, message: error.message}}};
+  return {isError: true, structuredContent: {error: {code: error.code, message: error.message, ...(error.details ?? {})}}};
 }
 
 export async function createItemWidgetHost(state, {creationTimestamp = '2026-10-02T03:04:05.000Z'} = {}) {

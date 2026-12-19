@@ -9,7 +9,7 @@ const NOW = '2026-10-03T00:00:00.000Z';
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const op = n => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
 
-async function fixture({lose = () => false, head = null} = {}) {
+async function fixture({lose = () => false, head = null, headError = null} = {}) {
   const actions = Array.from({length: 60}, (_, i) => ({id: uuid(100 + i), title: 'Action ' + i, order: i, status: 'active', parent_id: null, project_id: null}));
   actions.push({id: uuid(200), title: 'Parent', order: 100, status: 'active', parent_id: null, project_id: null});
   actions.push({id: uuid(201), title: 'Child 1', order: 1, status: 'active', parent_id: uuid(200), project_id: null});
@@ -21,6 +21,8 @@ async function fixture({lose = () => false, head = null} = {}) {
   const stub = {request: async (_method, params) => {
     wire.push(params.name);
     requests.push({name: params.name, arguments: params.arguments});
+    if (headError && params.name === 'list_items' && params.arguments?.limit === 1)
+      return {isError: true, structuredContent: {error: headError}};
     const result = await host.invoke(params.name, params.arguments);
     if (lose(params)) throw Object.assign(new Error('The response was lost.'), {code: 'outcome_unknown'});
     if (head && params.name === 'list_items' && params.arguments?.limit === 1)
@@ -44,6 +46,16 @@ test('an unchanged refresh reads only the head and reprojects the held state', a
   assert.deepEqual(requests.slice(before), [{name: 'list_items', arguments: {limit: 1}}]);
   assert.equal(fullReads(wire), 1, 'an unchanged refresh does not read the full snapshot');
   assert.deepEqual(withoutResult(refreshed), withoutResult(first));
+});
+
+test('a failed head check surfaces the error without reading the full state', async () => {
+  const {wire, call} = await fixture({headError: {code: 'unavailable', message: 'The head could not be checked.'}});
+  await call('read_items');
+  const reads = fullReads(wire);
+  const before = wire.length;
+  await assert.rejects(call('read_items'), error => error.code === 'unavailable');
+  assert.deepEqual(wire.slice(before), ['list_items']);
+  assert.equal(fullReads(wire), reads, 'a failed head check does not fall through to a full read');
 });
 
 test('a refresh rereads the whole state when the head revision differs but the cursor matches', async () => {

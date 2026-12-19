@@ -184,22 +184,23 @@ export function createItemService({ store, access, now, changeScope, storeScope 
     const state = await store.history(cursor.position, cursor.through_revision, limit + 1, cutoff);
     const scope = await changeScope(state.head.epoch);
     const through = cursor.through_revision ?? state.head.revision;
+    const reset = (message: string): never => fail('cursor_reset_required', message, 409, { oldest_revision: state.oldest });
     if (scope !== cursor.scope || through > state.head.revision || cursor.position > through
         || (cursor.position < through && (state.oldest === null || cursor.position < state.oldest - 1))) {
-      fail('cursor_reset_required', 'Read a new snapshot and continue from its cursor.', 409);
+      reset('Read a new snapshot and continue from its cursor.');
     }
     let position = cursor.position;
     const page: ItemReceipt[] = [];
     let bytes = 0;
     for (const row of state.changes.slice(0, limit)) {
-      if (row.revision !== position + 1) fail('cursor_reset_required', 'Change history is incomplete. Read a new snapshot.', 409);
+      if (row.revision !== position + 1) reset('Change history is incomplete. Read a new snapshot.');
       const size = new TextEncoder().encode(JSON.stringify(row)).length;
       if (page.length && bytes + size > 1_000_000) break;
       bytes += size;
       page.push(row);
       position = row.revision;
     }
-    if (position < through && !page.length) fail('cursor_reset_required', 'Change history is incomplete. Read a new snapshot.', 409);
+    if (position < through && !page.length) reset('Change history is incomplete. Read a new snapshot.');
     const hasMore = position < through;
     const feed = undoConflictsFor(page, state.targetVersions);
     return {

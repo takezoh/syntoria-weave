@@ -124,7 +124,7 @@ const delta = array(variant(
 const receipt = objectSchema({
   operation_id: uuid, revision: count, actor, committed_at: timestamp, undo_of: optionalId, changes: delta,
 });
-const domainError = objectSchema({ error: objectSchema({ code: text, message: text }) });
+const domainError = objectSchema({ error: objectSchema({ code: text, message: text, oldest_revision: nullable(count) }, ['code', 'message']) });
 export const resultSchema = (success: Schema) => ({ type: 'object', $defs: inputVocabulary, oneOf: [success, domainError] });
 
 export const results = {

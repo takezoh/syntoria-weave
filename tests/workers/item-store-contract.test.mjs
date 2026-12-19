@@ -321,7 +321,7 @@ function instrumentedBinding(sqlite, stats) {
 }
 
 for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 Item adapter on SQLite', d1Fixture]]) {
-  test(adapter + ' derives feed Undo conflicts from target versions like itemUndoConflicts across edits, deletions, batches and comments', async t => {
+  test(adapter + ' derives feed Undo conflicts from target versions across edits, batches and comments', async t => {
     const { invoke, store, write, undo } = fixture(t, create);
     const empty = await invoke('list_items', {});
     assert.equal(empty.revision, 0);
@@ -357,6 +357,38 @@ for (const [adapter, create] of [['Fake Item store', createFakeItemStore], ['D1 
     for (const row of feed.changes)
       assert.equal(row.undo_conflict, itemUndoConflicts(snapshot, row.changes), 'revision ' + row.revision);
   });
+
+  test(adapter + ' treats repeated deletions as later versions for feed Undo status like Undo writes', async t => {
+    const { invoke, store, write, undo } = fixture(t, create);
+    const baseline = await invoke('list_items', {});
+    await write(10, 0, { kind: 'put_tag', id: key(1), name: 'Tag' });
+    await write(11, 1, { kind: 'remove_tag', id: key(1) });
+    await write(12, 2, { kind: 'put_tag', id: key(1), name: 'Tag' });
+    await write(13, 3, { kind: 'remove_tag', id: key(1) });
+    await write(14, 4, { kind: 'put_item', id: key(2), title: 'Item' });
+    await write(15, 5, { kind: 'put_tag', id: key(3), name: 'Assigned' });
+    await write(16, 6, { kind: 'set_item_tag', item_id: key(2), tag_id: key(3), assigned: true });
+    await write(17, 7, { kind: 'set_item_tag', item_id: key(2), tag_id: key(3), assigned: false });
+    await write(18, 8, { kind: 'set_item_tag', item_id: key(2), tag_id: key(3), assigned: true });
+    await write(19, 9, { kind: 'set_item_tag', item_id: key(2), tag_id: key(3), assigned: false });
+    await write(20, 10, { kind: 'put_perspective', id: key(4), name: 'View', query: {} });
+    await write(21, 11, { kind: 'remove_perspective', id: key(4) });
+    await write(22, 12, { kind: 'put_perspective', id: key(4), name: 'View', query: {} });
+    await write(23, 13, { kind: 'remove_perspective', id: key(4) });
+    const feed = await invoke('get_changes', { cursor: baseline.change_cursor, limit: 20 });
+    const conflicts = Object.fromEntries(feed.changes.map(row => [row.revision, row.undo_conflict]));
+    assert.deepEqual([conflicts[2], conflicts[8], conflicts[12]], [true, true, true], 'earlier deletions are superseded by later record versions');
+    assert.deepEqual([conflicts[4], conflicts[10], conflicts[14]], [false, false, false], 'final deletions still match their latest version');
+    const { snapshot } = await store.snapshot([key(2)]);
+    for (const revision of [2, 8, 12])
+      assert.equal(itemUndoConflicts(snapshot, feed.changes.find(row => row.revision === revision).changes), false,
+        'snapshot comparison alone would miss the repeated deletion at revision ' + revision);
+    for (const [operation, target] of [[30, 11], [31, 17], [32, 21]])
+      await assert.rejects(undo(operation, 14, target), { code: 'undo_conflict' });
+    const restored = await undo(33, 14, 13);
+    assert.equal(restored.revision, 15);
+    assert.equal((await invoke('list_item_tags', {})).tags.some(tag => tag.id === key(1)), true);
+  });
 }
 
 test('D1 get_changes reads only receipts and item_versions, never the full Item snapshot', async t => {
@@ -381,6 +413,24 @@ test('D1 get_changes reads only receipts and item_versions, never the full Item 
     /\b(FROM|JOIN)\s+(items|comments|tags|tag_assignments|perspectives)\b/i.test(statement)), false,
   'get_changes must not query the full snapshot tables');
   assert.equal(stats.statements.some(statement => /FROM item_versions\b/i.test(statement)), true);
+});
+
+test('D1 get_changes bounds the item_versions query to the returned receipt window', async t => {
+  const stats = { statements: [], rows: 0 };
+  const { invoke, write } = fixture(t, t => d1Fixture(t, sqlite => instrumentedBinding(sqlite, stats)));
+  const initial = await invoke('list_items', { limit: 1 });
+  await write(10, 0, { kind: 'put_item', id: key(1), title: 'One' });
+  await write(11, 1, { kind: 'put_item', id: key(2), title: 'Two' });
+  await write(12, 2, { kind: 'put_tag', id: key(3), name: 'Tag' });
+  const bulk = Array.from({ length: 30 }, (_, index) => ({ kind: 'put_item', id: key(1000 + index), title: 'Bulk ' + index }));
+  await invoke('apply_item_change', { schemaVersion: 2, operation_id: key(13), expected_revision: 3, changes: bulk });
+  stats.statements.length = 0;
+  stats.rows = 0;
+  const page = await invoke('get_changes', { cursor: initial.change_cursor, limit: 1 });
+  assert.deepEqual(page.changes.map(row => row.revision), [1]);
+  assert.equal(page.oldest_revision, 1);
+  assert.equal(stats.statements.length, 5);
+  assert.equal(stats.rows, 7, 'the version query follows the same receipt LIMIT as the page query');
 });
 
 test('D1 rejects an in-flight write when its credential is revoked just before the atomic batch', async t => {

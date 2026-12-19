@@ -84,14 +84,16 @@ test('the change history is read through the relay when retained history does no
   } finally { close(); }
 });
 
-test('a cursor reset reaches the workspace through the relay and history retries from a fresh head', async () => {
+test('a cursor reset carries the retained start through the relay and retries once without rereading the head', async () => {
   let failNext = false;
   const actions = [{id: uuid(1), title: 'Item', order: 0, status: 'active', parent_id: null, project_id: null}];
   const {call, host, calls, close} = await relayedClient({revision: 1, actions}, {
     intercept: async request => {
       if (failNext && request.name === 'get_changes' && decodeChangeCursor(request.arguments.cursor).position === 0) {
         failNext = false;
-        return {isError: true, structuredContent: {error: {code: 'cursor_reset_required', message: 'Read a new snapshot.'}}};
+        return {isError: true, structuredContent: {error: {
+          code: 'cursor_reset_required', message: 'Read a new snapshot.', oldest_revision: 2,
+        }}};
       }
       return null;
     },
@@ -101,11 +103,15 @@ test('a cursor reset reaches the workspace through the relay and history retries
     assert.deepEqual((await call('list_recent_changes', {limit: 20})).changes.map(change => change.revision_after), [1]);
     await host.commitRows([{table: 'items', before: null, after: itemRow({id: uuid(2), title: 'Later', order: 1, status: 'active', parent_id: null, project_id: null, revision: 2})}]);
     await call('read_items');
+    calls.length = 0;
     failNext = true;
     const page = await call('list_recent_changes', {limit: 20});
     assert.equal(page.head_revision, 2);
-    assert.deepEqual(page.changes.map(change => change.revision_after), [2, 1]);
-    assert.equal(calls.some(entry => entry.name === 'get_changes' && entry.failure?.code === 'cursor_reset_required'), true);
+    assert.deepEqual(page.changes.map(change => change.revision_after), [2]);
+    assert.deepEqual(calls.map(entry => entry.name), ['get_changes', 'get_changes']);
+    assert.equal(calls[0].failure?.code, 'cursor_reset_required');
+    assert.equal(calls[0].failure?.oldest_revision, 2);
+    assert.equal(decodeChangeCursor(calls[1].arguments.cursor).position, 1);
   } finally { close(); }
 });
 
