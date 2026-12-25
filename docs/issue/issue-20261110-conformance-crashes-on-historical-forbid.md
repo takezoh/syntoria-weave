@@ -7,8 +7,7 @@ created: '2026-11-10'
 issue_type: bug
 tags: []
 owners: []
-relations:
-- {type: originatedFrom, target: change-20261110-access-owner-authentication}
+relations: []
 subject_paths:
 - docs/design
 ---

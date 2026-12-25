@@ -7,8 +7,7 @@ created: '2026-10-03'
 issue_type: bug
 tags: []
 owners: []
-relations:
-- {type: originatedFrom, target: change-20261003-effect-boundaries-test-harness}
+relations: []
 subject_paths:
 - docs/note/note-20261002-sidebar-entrypoint.md
 - docs/note/note-20261002-work-benefit-acceptance.md

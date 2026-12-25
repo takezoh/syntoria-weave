@@ -8,8 +8,7 @@ decision_makers:
 - main-session (based on the user's direction to continue the design)
 tags: []
 owners: []
-relations:
-- {type: references, target: change-20261001-structured-todo-mvp}
+relations: []
 source_paths: []
 summary: MVP technology selection. Live connection and cost evidence gates were not run. The contract is defined in implementation.md.
 confirmation: Verify selection conditions and counterexamples with T0/T1/T2/T5 contract and scenario checks. Not run.

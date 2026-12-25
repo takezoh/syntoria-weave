@@ -6,8 +6,7 @@ status: published
 created: '2026-10-20'
 tags: []
 owners: []
-relations:
-- {type: references, target: change-20261019-dcr-only-mcp}
+relations: []
 source_paths: []
 summary: Production source, artifacts, migrations and observed authentication boundaries.
 updated: '2026-10-20'

@@ -6,9 +6,7 @@ status: published
 created: '2026-10-03'
 tags: []
 owners: []
-relations:
-- {type: references, target: change-20261001-structured-todo-mvp}
-- {type: references, target: change-20261003-catalog-descriptions}
+relations: []
 source_paths: []
 summary: Repair missing historical closure declarations using existing acceptance
   evidence while preserving original dates and verdicts, with checksum lineage.

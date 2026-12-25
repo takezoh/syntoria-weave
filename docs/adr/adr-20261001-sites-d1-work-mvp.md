@@ -11,7 +11,6 @@ tags: []
 owners: []
 relations:
 - {type: supersedes, target: adr-20261001-cloud-run-firestore}
-- {type: references, target: change-20261001-structured-todo-mvp}
 source_paths: []
 summary: Select the platform based on evidence of the Work UI, conversation and D1
   round trip; state MVP gaps and two defects explicitly.

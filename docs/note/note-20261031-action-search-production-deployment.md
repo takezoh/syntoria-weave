@@ -6,8 +6,7 @@ status: draft
 created: '2026-10-31'
 tags: []
 owners: []
-relations:
-- {type: references, target: change-20261031-action-search}
+relations: []
 source_paths: []
 summary: API and SPA deployed from the approved search source; public verification
   passed, authenticated acceptance remains unverified.

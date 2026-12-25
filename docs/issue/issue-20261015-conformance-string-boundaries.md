@@ -7,8 +7,7 @@ created: '2026-10-15'
 issue_type: bug
 tags: []
 owners: []
-relations:
-- {type: originatedFrom, target: change-20261015-batch-write-context}
+relations: []
 subject_paths:
 - docs/design/product.md
 - docs/schemas/design.schema.json

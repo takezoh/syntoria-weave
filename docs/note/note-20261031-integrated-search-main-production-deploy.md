@@ -6,8 +6,7 @@ status: draft
 created: '2026-10-31'
 tags: []
 owners: []
-relations:
-- {type: references, target: change-20261031-action-search}
+relations: []
 source_paths: []
 summary: Integrated main API and SPA deployed at full traffic; public checks passed,
   authenticated and host acceptance remain unverified.

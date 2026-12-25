@@ -7,8 +7,7 @@ created: '2026-10-03'
 issue_type: bug
 tags: []
 owners: []
-relations:
-- {type: originatedFrom, target: change-20261003-action-order-and-flag}
+relations: []
 subject_paths:
 - docs/changes/change-20261001-structured-todo-mvp/change.md
 - docs/changes/change-20261001-structured-todo-mvp/verification.md
