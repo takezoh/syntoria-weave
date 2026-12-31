@@ -16,6 +16,7 @@ const instructions = 'Read the current revision, preview the proposed change, th
 const page = { after_id: uuid, limit: { type: 'integer', minimum: 1, maximum: 50 } };
 const proposal = { schemaVersion, expected_revision: expectedRevision, ...changeInput };
 const proposalKeys = ['schemaVersion', 'expected_revision'];
+const cacheable = { ttlMs: 0, cacheScope: 'private' };
 const tool = (name: string, description: string, properties: Record<string, Record<string, unknown>>,
   output: Record<string, unknown>, required: string[] = [], conditions: Record<string, unknown> = {}, readOnlyHint = true) => ({
   name, description, annotations: { readOnlyHint },
@@ -86,6 +87,7 @@ export async function dispatchItemMcp(
       ? { ...body, resultType: 'complete', _meta: { [SERVER_INFO_KEY]: itemServer } }
       : body },
   });
+  const cached = (body: Record<string, unknown>) => result(modern ? { ...body, ...cacheable } : body);
   switch (input.method) {
     case 'initialize':
       if (!modern) return result({
@@ -94,9 +96,11 @@ export async function dispatchItemMcp(
       });
       break;
     case 'server/discover':
-      if (modern) return result({ supportedVersions: SUPPORTED_VERSIONS, capabilities, instructions, ttlMs: 0, cacheScope: 'private' });
+      if (modern) return cached({ supportedVersions: SUPPORTED_VERSIONS, capabilities, instructions });
       break;
-    case 'ping': return result({});
+    case 'ping':
+      if (!modern) return result({});
+      break;
     case 'subscriptions/listen': {
       if (!modern) break;
       const filter = params.notifications;
@@ -104,17 +108,20 @@ export async function dispatchItemMcp(
         return rpcError(id, 400, INVALID_PARAMS, 'A notifications filter is required.');
       return { status: 200, body: null, listen: { id, serverInfo: itemServer, resources: acceptedItemResources(filter as Record<string, unknown>) } };
     }
-    case 'resources/list': return result({ resources: appHtml ? [itemAppResource, itemStateResource] : [itemStateResource] });
+    case 'resources/list': return cached({ resources: appHtml ? [itemAppResource, itemStateResource] : [itemStateResource] });
+    case 'resources/templates/list':
+      if (modern) return cached({ resourceTemplates: [] });
+      break;
     case 'resources/read':
-      if (appHtml && params.uri === ITEM_APP_URI) return result({
+      if (appHtml && params.uri === ITEM_APP_URI) return cached({
         contents: [{ uri: ITEM_APP_URI, mimeType: itemAppResource.mimeType, text: appHtml,
           _meta: { ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } } } }],
       });
-      if (params.uri === ITEM_STATE_URI) return result({
+      if (params.uri === ITEM_STATE_URI) return cached({
         contents: [{ uri: ITEM_STATE_URI, mimeType: itemStateResource.mimeType, text: JSON.stringify(await invoke('list_items', {})) }],
       });
       return rpcError(id, 200, INVALID_PARAMS, 'Unknown resource.');
-    case 'tools/list': return result({ tools: available.filter(definition => canWrite || (definition.annotations.readOnlyHint && definition.name !== itemPreviewTool)) });
+    case 'tools/list': return cached({ tools: available.filter(definition => canWrite || (definition.annotations.readOnlyHint && definition.name !== itemPreviewTool)) });
     case 'tools/call': {
       if (typeof params.name !== 'string' || !available.some(definition => definition.name === params.name))
         return rpcError(id, 200, INVALID_PARAMS, 'Unknown tool.');
@@ -130,5 +137,5 @@ export async function dispatchItemMcp(
       }
     }
   }
-  return rpcError(id, 200, METHOD_NOT_FOUND, 'Method not found.');
+  return rpcError(id, modern ? 404 : 200, METHOD_NOT_FOUND, 'Method not found.');
 }
